@@ -1,0 +1,360 @@
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { jetstream, jetstreamManager, type JetStreamManager, type StreamConfig } from "@nats-io/jetstream";
+import { connect, nanos, nuid, type NatsConnection } from "@nats-io/transport-node";
+import { createClient, NonRetryableError, task, workflow, type Client } from "@trestle/tasks";
+import {
+  consumerNames,
+  ADVISORIES_STREAM,
+  encodeJson,
+  ensureStreams,
+  HISTORY_STREAM,
+  makeHeaders,
+  readHistory,
+  streamModeFromEnv,
+  subjects,
+  TASKS_STREAM,
+  type HistoryKey,
+  type HistoryRecord,
+} from "@trestle/tasks/internal";
+import { worker, type Logger, type RunningWorker } from "@trestle/worker";
+import { z } from "zod";
+
+const servers = process.env.NATS_URL ?? "nats://localhost:4222";
+
+let nc: NatsConnection;
+let jsm: JetStreamManager;
+let client: Client;
+const running: RunningWorker[] = [];
+
+beforeAll(async () => {
+  client = await createClient({ servers });
+  nc = await connect({ servers });
+  jsm = await jetstreamManager(nc);
+});
+
+afterEach(async () => {
+  await Promise.all(running.splice(0).map((w) => w.stop()));
+});
+
+afterAll(async () => {
+  await client.close();
+  await nc.drain();
+});
+
+const uid = () => nuid.next().slice(-10).toLowerCase();
+
+function captureLogger(): Logger & { lines: string[] } {
+  const lines: string[] = [];
+  const push = (m: string, ...a: unknown[]) => lines.push([m, ...a.map(String)].join(" "));
+  return { lines, info: push, warn: push, error: push };
+}
+
+async function start(items: Parameters<typeof worker.register>[0], cfg: { ackWaitMs?: number } = {}) {
+  const logger = captureLogger();
+  const w = await worker.withConfig({ servers, logger, ...cfg }).register(items).start();
+  running.push(w);
+  return { w, logger };
+}
+
+async function waitForHistory(runId: string, step: HistoryKey, timeoutMs = 10_000): Promise<HistoryRecord> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const rec = await readHistory(jsm, runId, step);
+    if (rec) return rec;
+    await Bun.sleep(50);
+  }
+  throw new Error(`no history for ${runId}#${step} after ${timeoutMs}ms`);
+}
+
+describe("workflows", () => {
+  test("a two-step workflow passes the output of step 0 to step 1", async () => {
+    const id = uid();
+    const seen: number[] = [];
+    const sum = task({
+      id: `sum-${id}`,
+      input: z.object({ a: z.number(), b: z.number() }),
+      run: (input) => ({ someNumber: input.a + input.b }),
+    });
+    const logResult = task({
+      id: `log-${id}`,
+      input: z.object({ someNumber: z.number() }),
+      run: (input, ctx) => {
+        seen.push(input.someNumber);
+        ctx.info("we got " + input.someNumber);
+      },
+    });
+    const wf = workflow({ id: `wf-${id}`, run: sum.then(logResult) });
+    const { logger } = await start([wf, sum, logResult]);
+
+    const { runId } = await client.trigger(wf, { a: 1, b: 2 });
+
+    expect(await waitForHistory(runId, 0)).toMatchObject({ status: "completed", output: { someNumber: 3 } });
+    expect(await waitForHistory(runId, 1)).toMatchObject({ status: "completed", output: null });
+    expect(seen).toEqual([3]);
+    expect(logger.lines.some((l) => l.includes("we got 3"))).toBeTrue();
+  });
+
+  test("a step waits until a worker registers its task", async () => {
+    const id = uid();
+    const first = task({ id: `first-${id}`, input: z.object({}), run: () => ({ v: 1 }) });
+    const second = task({ id: `second-${id}`, input: z.object({ v: z.number() }), run: (i) => i.v + 1 });
+    const wf = workflow({ id: `wf-${id}`, run: first.then(second) });
+    await start([wf, first]);
+
+    const { runId } = await client.trigger(wf, {});
+    await waitForHistory(runId, 0);
+    await Bun.sleep(500);
+    expect(await readHistory(jsm, runId, 1)).toBeUndefined();
+
+    await start([second]);
+    expect(await waitForHistory(runId, 1)).toMatchObject({ status: "completed", output: 2 });
+  });
+});
+
+describe("tasks", () => {
+  test("a retryable error is retried, and the run completes one time", async () => {
+    let calls = 0;
+    const flaky = task({
+      id: `flaky-${uid()}`,
+      input: z.object({}),
+      retry: { initialDelayMs: 50 },
+      run: () => {
+        calls++;
+        if (calls < 3) throw new Error("boom");
+        return "ok";
+      },
+    });
+    await start([flaky]);
+
+    const { runId } = await client.trigger(flaky, {});
+
+    expect(await waitForHistory(runId, 0)).toMatchObject({ status: "completed", output: "ok", attempt: 3 });
+    expect(calls).toBe(3);
+  });
+
+  test("a NonRetryableError fails the task at once and removes the message", async () => {
+    let calls = 0;
+    const bad = task({
+      id: `bad-${uid()}`,
+      input: z.object({}),
+      run: () => {
+        calls++;
+        throw new NonRetryableError("nope");
+      },
+    });
+    await start([bad]);
+
+    const { runId } = await client.trigger(bad, {});
+
+    expect(await waitForHistory(runId, 0)).toMatchObject({
+      status: "failed",
+      error: { name: "NonRetryableError", message: "nope" },
+      attempt: 1,
+    });
+    await Bun.sleep(300);
+    expect(calls).toBe(1);
+    const info = await jsm.consumers.info(TASKS_STREAM, consumerNames.task(bad.id));
+    expect(info.num_pending + info.num_ack_pending).toBe(0);
+  });
+
+  test("the last attempt records the failure", async () => {
+    const always = task({
+      id: `always-${uid()}`,
+      input: z.object({}),
+      retry: { maxAttempts: 2, initialDelayMs: 50 },
+      run: () => {
+        throw new Error("still broken");
+      },
+    });
+    await start([always]);
+
+    const { runId } = await client.trigger(always, {});
+
+    expect(await waitForHistory(runId, 0)).toMatchObject({ status: "failed", attempt: 2 });
+  });
+
+  test("a trigger with the same run id runs the task one time", async () => {
+    let calls = 0;
+    const once = task({
+      id: `once-${uid()}`,
+      input: z.object({}),
+      run: () => {
+        calls++;
+      },
+    });
+    const runId = uid();
+    const a = await client.trigger(once, {}, { runId });
+    const b = await client.trigger(once, {}, { runId });
+    expect([a.enqueued, b.enqueued]).toEqual([true, false]);
+
+    await start([once]);
+    await waitForHistory(runId, 0);
+    await Bun.sleep(300);
+    expect(calls).toBe(1);
+  });
+
+  test("input that fails the schema fails the task without a retry", async () => {
+    let calls = 0;
+    const typed = task({
+      id: `typed-${uid()}`,
+      input: z.object({ n: z.number() }),
+      run: () => {
+        calls++;
+      },
+    });
+    await start([typed]);
+    const runId = uid();
+    await jetstream(nc).publish(subjects.task(typed.id), encodeJson({ input: { n: "x" } }), {
+      headers: makeHeaders({ runId, step: 0, next: [] }),
+    });
+
+    expect(await waitForHistory(runId, 0)).toMatchObject({
+      status: "failed",
+      error: { name: "InputValidationError" },
+      attempt: 1,
+    });
+    expect(calls).toBe(0);
+  });
+
+  test("the client validates input before it publishes", async () => {
+    const typed = task({ id: `typed2-${uid()}`, input: z.object({ n: z.number() }), run: () => {} });
+    await expect(client.trigger(typed, { n: "x" as unknown as number })).rejects.toThrow(/invalid input/);
+  });
+
+  test("a timeout aborts ctx.signal and fails the attempt", async () => {
+    let aborted = false;
+    const slow = task({
+      id: `slow-${uid()}`,
+      input: z.object({}),
+      timeoutMs: 200,
+      retry: { maxAttempts: 1 },
+      run: (_i, ctx) =>
+        new Promise<void>((resolve) => {
+          ctx.signal.addEventListener("abort", () => {
+            aborted = true;
+            resolve();
+          });
+        }),
+    });
+    await start([slow]);
+
+    const { runId } = await client.trigger(slow, {});
+
+    expect(await waitForHistory(runId, 0)).toMatchObject({ status: "failed", error: { name: "TimeoutError" } });
+    expect(aborted).toBeTrue();
+  });
+});
+
+describe("reaper", () => {
+  /** Pulls and naks the next message `times` times, then makes one more pull so the server sends the advisory. */
+  async function exhaust(consumerName: string, times: number) {
+    const consumer = await jetstream(nc).consumers.get(TASKS_STREAM, consumerName);
+    for (let i = 0; i < times; i++) {
+      const m = await consumer.next({ expires: 3000 });
+      expect(m).not.toBeNull();
+      m!.nak();
+    }
+    expect(await consumer.next({ expires: 1000 })).toBeNull();
+  }
+
+  async function stopAll() {
+    await Promise.all(running.splice(0).map((w) => w.stop()));
+  }
+
+  test("a worker that starts later reaps an advisory sent while no worker ran", async () => {
+    const crashy = task({
+      id: `crashy-${uid()}`,
+      input: z.object({}),
+      retry: { maxAttempts: 2 },
+      run: () => {},
+    });
+    await start([crashy]);
+    await stopAll();
+
+    const { runId } = await client.trigger(crashy, {});
+    await exhaust(consumerNames.task(crashy.id), 2);
+    await Bun.sleep(300);
+    expect(await readHistory(jsm, runId, 0)).toBeUndefined();
+
+    const other = task({ id: `other-${uid()}`, input: z.object({}), run: () => {} });
+    await start([other]);
+
+    expect(await waitForHistory(runId, 0)).toMatchObject({
+      status: "failed",
+      error: { name: "MaxDeliveriesExceeded" },
+      attempt: 2,
+    });
+    const info = await jsm.consumers.info(TASKS_STREAM, consumerNames.task(crashy.id));
+    expect(info.num_pending + info.num_ack_pending).toBe(0);
+  });
+
+  test("an exhausted workflow start is recorded under the workflow key, not step 0", async () => {
+    const id = uid();
+    const step = task({ id: `step-${id}`, input: z.object({}), run: () => {} });
+    const wf = workflow({ id: `wf-${id}`, run: step });
+    await start([wf]);
+    await stopAll();
+
+    const { runId } = await client.trigger(wf, {});
+    await exhaust(consumerNames.workflow(wf.id), 10);
+    await start([step]);
+
+    expect(await waitForHistory(runId, "workflow")).toMatchObject({
+      status: "failed",
+      error: { name: "MaxDeliveriesExceeded" },
+    });
+    expect(await readHistory(jsm, runId, 0)).toBeUndefined();
+  });
+});
+
+describe("streams", () => {
+  async function withHistoryConfig(change: Partial<StreamConfig>, body: () => Promise<void>) {
+    const original = (await jsm.streams.info(HISTORY_STREAM)).config;
+    await jsm.streams.update(HISTORY_STREAM, { ...original, ...change });
+    try {
+      await body();
+    } finally {
+      await jsm.streams.update(HISTORY_STREAM, original);
+    }
+  }
+
+  test("the client and the worker do not change a stream that exists", async () => {
+    const threeDays = nanos(3 * 24 * 60 * 60 * 1000);
+    await withHistoryConfig({ max_age: threeDays, subjects: ["trestle.history.>", "ops.extra.>"] }, async () => {
+      const c = await createClient({ servers });
+      await c.close();
+      const t = task({ id: `noop-${uid()}`, input: z.object({}), run: () => {} });
+      await start([t]);
+
+      const cfg = (await jsm.streams.info(HISTORY_STREAM)).config;
+      expect(cfg.max_age).toBe(threeDays);
+      expect(cfg.subjects).toEqual(["trestle.history.>", "ops.extra.>"]);
+    });
+  });
+
+  test("a missing stream is created only in create mode", async () => {
+    await jsm.streams.delete(ADVISORIES_STREAM);
+    await expect(ensureStreams(jsm, "require")).rejects.toThrow(/stream TRESTLE_ADVISORIES does not exist/);
+    await ensureStreams(jsm, "create");
+    expect((await jsm.streams.info(ADVISORIES_STREAM)).config.subjects).toEqual([subjects.maxDeliveriesAdvisory]);
+  });
+
+  test("NODE_ENV selects the mode", () => {
+    const original = process.env.NODE_ENV;
+    try {
+      for (const [env, mode] of [["development", "create"], ["test", "create"], ["production", "require"], [undefined, "require"]] as const) {
+        if (env === undefined) delete process.env.NODE_ENV;
+        else process.env.NODE_ENV = env;
+        expect(streamModeFromEnv()).toBe(mode);
+      }
+    } finally {
+      process.env.NODE_ENV = original;
+    }
+  });
+
+  test("a stream without the trestle subjects is rejected", async () => {
+    await withHistoryConfig({ subjects: ["ops.other.>"] }, async () => {
+      await expect(createClient({ servers })).rejects.toThrow(/stream TRESTLE_HISTORY is not compatible/);
+    });
+  });
+});

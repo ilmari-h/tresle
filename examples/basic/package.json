@@ -1,0 +1,14 @@
+{
+  "name": "@trestle/example-basic",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "worker": "NODE_ENV=development bun run worker.ts",
+    "trigger": "NODE_ENV=development bun run trigger.ts"
+  },
+  "dependencies": {
+    "@trestle/tasks": "workspace:*",
+    "@trestle/worker": "workspace:*",
+    "zod": "^4.0.0"
+  }
+}
