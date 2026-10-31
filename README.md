@@ -47,6 +47,16 @@ Task options:
 
 Throw `NonRetryableError` to fail a task with no retry.
 
+A worker runs at most `concurrency` messages of each registered item at the same time. Set it for the items of one `register` call. The default is 10.
+
+```ts
+worker
+  .register([ourWorkflow, sum])                // 10 each
+  .register([logResult], { concurrency: 2 });  // 2
+```
+
+The worker has no total limit. Its maximum is the sum of the item limits, here 22, plus one reaper loop.
+
 Worker option `pullBackoff` sets the delay after a failed pull. A pull that works resets the count.
 
 ```ts

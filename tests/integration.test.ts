@@ -245,6 +245,55 @@ describe("tasks", () => {
   });
 });
 
+describe("concurrency", () => {
+  function trackedTask(id: string) {
+    const stats = { running: 0, max: 0, done: 0 };
+    const t = task({
+      id,
+      input: z.object({}),
+      run: async () => {
+        stats.running++;
+        stats.max = Math.max(stats.max, stats.running);
+        await Bun.sleep(150);
+        stats.running--;
+        stats.done++;
+      },
+    });
+    return { t, stats };
+  }
+
+  async function runSix(t: ReturnType<typeof trackedTask>["t"], stats: { done: number }) {
+    for (let i = 0; i < 6; i++) await client.trigger(t, {});
+    const deadline = Date.now() + 10_000;
+    while (stats.done < 6 && Date.now() < deadline) await Bun.sleep(25);
+    expect(stats.done).toBe(6);
+  }
+
+  test("register sets the limit for the items in that call", async () => {
+    const limited = trackedTask(`limited-${uid()}`);
+    const open = trackedTask(`open-${uid()}`);
+    const logger = captureLogger();
+    const w = await worker
+      .withConfig({ servers, logger })
+      .register([limited.t], { concurrency: 1 })
+      .register([open.t], { concurrency: 3 })
+      .start();
+    running.push(w);
+
+    await Promise.all([runSix(limited.t, limited.stats), runSix(open.t, open.stats)]);
+
+    expect(limited.stats.max).toBe(1);
+    expect(open.stats.max).toBe(3);
+    expect(logger.lines.some((l) => l.includes(`task:${limited.t.id} x1`) && l.includes(`task:${open.t.id} x3`))).toBeTrue();
+  });
+
+  test("an invalid limit throws", () => {
+    const t = task({ id: `bad-limit-${uid()}`, input: z.object({}), run: () => {} });
+    expect(() => worker.register([t], { concurrency: 0 })).toThrow(/concurrency/);
+    expect(() => worker.register([t], { concurrency: 1.5 })).toThrow(/concurrency/);
+  });
+});
+
 describe("reaper", () => {
   /** Pulls and naks the next message `times` times, then makes one more pull so the server sends the advisory. */
   async function exhaust(consumerName: string, times: number) {

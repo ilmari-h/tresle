@@ -26,9 +26,19 @@ import { reap } from "./reaper.ts";
 
 export type Registrable = AnyTask | AnyWorkflow;
 
-export interface WorkerConfig extends NodeConnectionOptions {
-  /** Messages handled at the same time, per registered task or workflow. Default 10. */
+export interface RegisterOptions {
+  /** How many tasks of this type this worker can run concurrently **/
   concurrency?: number;
+}
+
+interface Registration {
+  item: Registrable;
+  concurrency: number;
+}
+
+const DEFAULT_CONCURRENCY = 10;
+
+export interface WorkerConfig extends NodeConnectionOptions {
   /** Lease length. The worker extends it with a heartbeat at a third of this value. Default 30000. */
   ackWaitMs?: number;
   logger?: Logger;
@@ -49,32 +59,36 @@ const REAPER_MAX_DELIVER = 20;
 export class WorkerBuilder {
   constructor(
     private readonly config: WorkerConfig,
-    private readonly items: readonly Registrable[],
+    private readonly registrations: readonly Registration[],
   ) {}
 
   withConfig(config: WorkerConfig): WorkerBuilder {
-    return new WorkerBuilder({ ...this.config, ...config }, this.items);
+    return new WorkerBuilder({ ...this.config, ...config }, this.registrations);
   }
 
-  register(items: readonly Registrable[]): WorkerBuilder {
-    const all = [...this.items, ...items];
-    const seen = new Map<string, Registrable>();
-    for (const item of all) {
-      const key = `${item.kind}:${item.id}`;
-      const prev = seen.get(key);
-      if (prev && prev !== item) throw new Error(`two different ${item.kind}s use the id "${item.id}"`);
-      seen.set(key, item);
+  /** Registering an item again replaces its concurrency. */
+  register(items: readonly Registrable[], opts: RegisterOptions = {}): WorkerBuilder {
+    const { concurrency = DEFAULT_CONCURRENCY } = opts;
+    if (!Number.isInteger(concurrency) || concurrency < 1) {
+      throw new Error(`concurrency must be an integer >= 1, got ${concurrency}`);
     }
-    return new WorkerBuilder(this.config, [...seen.values()]);
+    const byKey = new Map<string, Registration>();
+    for (const reg of [...this.registrations, ...items.map((item) => ({ item, concurrency }))]) {
+      const key = `${reg.item.kind}:${reg.item.id}`;
+      const prev = byKey.get(key);
+      if (prev && prev.item !== reg.item) throw new Error(`two different ${reg.item.kind}s use the id "${reg.item.id}"`);
+      byKey.set(key, reg);
+    }
+    return new WorkerBuilder(this.config, [...byKey.values()]);
   }
 
   async start(): Promise<RunningWorker> {
-    if (this.items.length === 0) throw new Error("register at least one task or workflow before start()");
-    const { concurrency = 10, ackWaitMs = 30_000, logger = consoleLogger, pullBackoff, ...rest } = this.config;
+    if (this.registrations.length === 0) throw new Error("register at least one task or workflow before start()");
+    const { ackWaitMs = 30_000, logger = consoleLogger, pullBackoff, ...rest } = this.config;
     const pullDelay = toDelayFn(pullBackoff);
     const nc = await connect(rest);
     try {
-      return await run(nc, this.items, { concurrency, ackWaitMs, logger, pullDelay });
+      return await run(nc, this.registrations, { ackWaitMs, logger, pullDelay });
     } catch (err) {
       await nc.close();
       throw err;
@@ -86,9 +100,8 @@ export const worker = new WorkerBuilder({}, []);
 
 async function run(
   nc: NatsConnection,
-  items: readonly Registrable[],
+  registrations: readonly Registration[],
   opts: {
-    concurrency: number;
     ackWaitMs: number;
     logger: Logger;
     pullDelay: (failures: number) => number;
@@ -113,7 +126,7 @@ async function run(
   consumers.push({ stream: ADVISORIES_STREAM, name: REAPER_CONSUMER, handle: (m) => reap(env, m), loops: 1 });
 
   // Setup worker to consume tasks
-  for (const item of items) {
+  for (const { item, concurrency } of registrations) {
     const { name, cfg, handle } =
       item.kind === "task"
         ? {
@@ -132,7 +145,7 @@ async function run(
       ack_wait: nanos(opts.ackWaitMs),
       ...cfg,
     });
-    consumers.push({ stream: TASKS_STREAM, name, handle, loops: opts.concurrency });
+    consumers.push({ stream: TASKS_STREAM, name, handle, loops: concurrency });
   }
 
   const loops: Promise<void>[] = [];
@@ -140,7 +153,8 @@ async function run(
     const consumer = await js.consumers.get(c.stream, c.name);
     for (let i = 0; i < c.loops; i++) loops.push(pullLoop(c.name, consumer, c.handle, opts.pullDelay, env));
   }
-  opts.logger.info(`trestle worker started: ${items.map((i) => `${i.kind}:${i.id}`).join(", ")}`);
+  const summary = registrations.map(({ item, concurrency }) => `${item.kind}:${item.id} x${concurrency}`);
+  opts.logger.info(`trestle worker started: ${summary.join(", ")}`);
 
   return {
     connection: nc,
