@@ -39,7 +39,9 @@ export async function executeTask(env: Env, task: AnyTask, msg: JsMsg): Promise<
     return;
   }
 
-  const heartbeat = setInterval(() => msg.working(), Math.max(1000, Math.floor(env.ackWaitMs / 3)));
+  // Heartbeat that says task is being worked on, always keep heartbeat below `ackWaitMs` i.e. the lease.
+  const heartbeat = setInterval(() => msg.working(), Math.floor(env.ackWaitMs / 3));
+
   const timeout = task.timeoutMs === undefined ? undefined : AbortSignal.timeout(task.timeoutMs);
   const signal = timeout ? AbortSignal.any([env.stopSignal, timeout]) : env.stopSignal;
   const ctx: TaskContext = {

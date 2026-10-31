@@ -112,6 +112,24 @@ describe("workflows", () => {
 });
 
 describe("tasks", () => {
+  test("the heartbeat keeps a short lease alive for a task that runs longer than the lease", async () => {
+    let calls = 0;
+    const long = task({
+      id: `long-${uid()}`,
+      input: z.object({}),
+      run: async () => {
+        calls++;
+        await Bun.sleep(2500);
+      },
+    });
+    await start([long], { ackWaitMs: 900 });
+
+    const { runId } = await client.trigger(long, {});
+
+    expect(await waitForHistory(runId, 0)).toMatchObject({ status: "completed", attempt: 1 });
+    expect(calls).toBe(1);
+  });
+
   test("a retryable error is retried, and the run completes one time", async () => {
     let calls = 0;
     const flaky = task({

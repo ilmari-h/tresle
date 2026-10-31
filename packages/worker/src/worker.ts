@@ -27,7 +27,7 @@ import { reap } from "./reaper.ts";
 export type Registrable = AnyTask | AnyWorkflow;
 
 export interface RegisterOptions {
-  /** How many tasks of this type this worker can run concurrently **/
+  /** How many tasks of the given types this worker can run concurrently **/
   concurrency?: number;
 }
 
