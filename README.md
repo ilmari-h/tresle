@@ -1,4 +1,7 @@
-# tresle
+<div align="center">
+  <img src="./logo.svg" alt="Tresle logo" width="120" />
+  <h1><code>tresle</code></h1>
+</div>
 
 Tresle (a deliberate misspelling of *trestle*) is a framework for orchestrating durable workflows and background tasks.
 It is built on top of NATS JetStream.
