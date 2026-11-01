@@ -80,6 +80,14 @@ test("tasks, chains, and workflows compose with workflows", () => {
   expect(workflow({ id: "types-wrapped-workflow", run: sumWorkflow }).steps.map((step) => step.id)).toEqual([
     "types-sum",
   ]);
+  const parentWorkflow = workflow({
+    id: "types-parent-workflow",
+    run: sumWorkflow.then(logWorkflow),
+  });
+  expect(parentWorkflow.tasks.map(({ task, workflowPath }) => ({ taskId: task.id, workflowPath }))).toEqual([
+    { taskId: sum.id, workflowPath: [parentWorkflow.id, sumWorkflow.id] },
+    { taskId: logResult.id, workflowPath: [parentWorkflow.id, logWorkflow.id] },
+  ]);
 
   // @ts-expect-error sum outputs a number field, but the workflow requires a string field
   sum.then(stringWorkflow);

@@ -6,7 +6,10 @@ import {
   ensureStreams,
   makeHeaders,
   msgIds,
+  readHistory,
   subjects,
+  type HistoryKey,
+  type HistoryRecord,
 } from "./internal.ts";
 import type { StandardSchemaV1 } from "@standard-schema/spec";
 import type { AnyTask } from "./task.ts";
@@ -33,6 +36,7 @@ export interface ClientConfig extends NodeConnectionOptions {}
 export interface Client {
   readonly connection: NatsConnection;
   trigger<T extends Triggerable>(target: T, input: TriggerInput<T>, opts?: TriggerOptions): Promise<TriggerResult>;
+  getHistory(runId: string, key: HistoryKey): Promise<HistoryRecord | undefined>;
   close(): Promise<void>;
 }
 
@@ -50,9 +54,12 @@ export async function createClient(config: ClientConfig = {}): Promise<Client> {
 /** Wraps a connection the caller owns. `close()` does not close it. The streams must exist. */
 export function fromConnection(nc: NatsConnection, opts: { ownsConnection?: boolean } = {}): Client {
   const js = jetstream(nc);
+  let jsm: ReturnType<typeof jetstreamManager> | undefined;
+  const manager = () => (jsm ??= jetstreamManager(nc));
   return {
     connection: nc,
     trigger: (target, input, triggerOpts) => trigger(js, target, input, triggerOpts),
+    getHistory: async (runId, key) => readHistory(await manager(), runId, key),
     close: async () => {
       if (opts.ownsConnection) await nc.drain();
     },
@@ -75,7 +82,12 @@ async function trigger(
     target.kind === "task"
       ? await js.publish(subjects.task(target.id), encodeJson({ input }), {
           msgID: msgIds.step(runId, 0),
-          headers: makeHeaders({ runId, step: 0, next: [] }),
+          headers: makeHeaders({
+            runId,
+            step: 0,
+            node: { nodeId: `${runId}:0`, step: 0, taskId: target.id },
+            next: [],
+          }),
         })
       : await js.publish(subjects.workflow(target.id), encodeJson({ input }), {
           msgID: msgIds.workflow(runId),

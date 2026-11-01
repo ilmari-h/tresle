@@ -9,12 +9,14 @@ import type { NatsConnection } from "@nats-io/transport-node";
 import {
   encodeJson,
   ensureStreams,
+  appendExecutionEvent,
   makeHeaders,
   msgIds,
   readHistory,
   subjects,
   TASKS_STREAM,
   writeHistoryOnce,
+  type ExecutionEvent,
   type HistoryKey,
   type HistoryRecord,
   type StepHeaders,
@@ -46,6 +48,10 @@ export class WorkerJetStream {
 
   writeHistoryOnce(runId: string, key: HistoryKey, record: HistoryRecord) {
     return writeHistoryOnce(this.client, this.manager, runId, key, record);
+  }
+
+  appendExecutionEvent(event: ExecutionEvent): Promise<void> {
+    return appendExecutionEvent(this.client, event);
   }
 
   async publishTask(

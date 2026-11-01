@@ -6,6 +6,8 @@ import {
   retryDelayMs,
   validateInput,
   type HistoryRecord,
+  type ExecutionEvent,
+  type RunTaskNode,
   type StepHeaders,
   type TaskMessage,
 } from "@tresle/tasks/internal";
@@ -67,6 +69,7 @@ export async function executeTask(
 
   // Run task
   try {
+    await appendEvent(env, h.runId, h.node, attempt, "task_started");
     const { input } = msg.json<TaskMessage>();
     const parsed = await validateInput(task.id, task.input, input);
     const output = timeout
@@ -80,6 +83,7 @@ export async function executeTask(
         output: output ?? null,
         attempt,
         at: new Date().toISOString(),
+        node: h.node,
       },
     );
     if (!written)
@@ -108,6 +112,7 @@ async function handleFailure(
   if (!permanent && attempt < task.retry.maxAttempts) {
     const delay = retryDelayMs(task.retry, attempt);
     log.warn(`failed, retrying in ${delay}ms:`, err);
+    await appendEvent(env, h.runId, h.node, attempt, "task_retrying");
     msg.nak(delay);
     return;
   }
@@ -125,6 +130,7 @@ async function handleFailure(
       error: toErrorInfo(err),
       attempt,
       at: new Date().toISOString(),
+      node: h.node,
     }));
   } catch (writeErr) {
     // No ack and no term: the lease expires, and the reaper records the failure after max_deliver.
@@ -149,16 +155,19 @@ export async function executeWorkflow(
   const h = parseHeaders(env, msg);
   if (!h) return;
   const log = prefixed(env.logger, `[workflow ${wf.id} ${h.runId}]`);
-  const [first, ...rest] = wf.steps;
+  const tasks = makeTaskNodes(h.runId, wf);
 
   // Publish first task of the workflow
   try {
     const { input } = msg.json<TaskMessage>();
-    await env.jetstream.publishTask(first!.id, input, {
+    const [first, ...rest] = tasks;
+    if (!first) throw new Error(`workflow "${wf.id}" has no tasks`);
+    await env.jetstream.publishTask(first.taskId, input, {
       runId: h.runId,
       step: 0,
       workflowId: wf.id,
-      next: rest.map((t) => t.id),
+      node: first,
+      next: rest,
     });
     log.info(`started, ${wf.steps.length} steps`);
     await ack(msg, log);
@@ -173,14 +182,46 @@ async function enqueueNext(
   h: StepHeaders,
   output: unknown,
 ): Promise<void> {
-  const [nextId, ...rest] = h.next;
-  if (!nextId) return;
-  const step = h.step + 1;
-  await env.jetstream.publishTask(nextId, output, {
+  const [nextNode, ...rest] = h.next;
+  if (!nextNode) return;
+  await env.jetstream.publishTask(nextNode.taskId, output, {
     runId: h.runId,
-    step,
+    step: nextNode.step,
     workflowId: h.workflowId,
+    node: nextNode,
     next: rest,
+  });
+}
+
+function makeTaskNodes(runId: string, wf: AnyWorkflow): RunTaskNode[] {
+  return wf.tasks.map(({ task, workflowPath }, step) => {
+    const parentWorkflowId = workflowPath.at(-1);
+    return {
+      nodeId: `${runId}:${step}`,
+      step,
+      taskId: task.id,
+      parentWorkflowId,
+      workflowPath: [...workflowPath],
+      parentNodeId: step > 0 ? `${runId}:${step - 1}` : undefined,
+    };
+  });
+}
+
+async function appendEvent(
+  env: Env,
+  runId: string,
+  node: RunTaskNode | undefined,
+  attempt: number,
+  type: ExecutionEvent["type"],
+): Promise<void> {
+  if (!node) return;
+  await env.jetstream.appendExecutionEvent({
+    eventId: `${node.nodeId}:${attempt}:${type}`,
+    type,
+    runId,
+    node,
+    attempt,
+    at: new Date().toISOString(),
   });
 }
 

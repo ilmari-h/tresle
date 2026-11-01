@@ -33,6 +33,7 @@ export async function reap(env: Env, msg: JsMsg): Promise<void> {
         },
         attempt: advisory.deliveries,
         at: new Date().toISOString(),
+        node: h.node,
       });
       if (written) {
         env.logger.error(

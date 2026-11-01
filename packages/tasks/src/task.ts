@@ -63,9 +63,15 @@ export type CompositionCheck<Out, N extends Composable> = [Awaited<Out>] extends
       expectedInput: ComposableInput<N>;
     };
 
+export interface WorkflowTask {
+  readonly task: AnyTask;
+  readonly workflowPath: readonly string[];
+}
+
 export interface Chain<S extends AnySchema = AnySchema, Out = unknown> {
   readonly kind: "chain";
   readonly steps: readonly AnyTask[];
+  readonly tasks: readonly WorkflowTask[];
   then<N extends Composable>(next: N & CompositionCheck<Out, N>): Chain<S, ComposableOutput<N>>;
 }
 
@@ -97,21 +103,22 @@ export function task<const Id extends string, S extends AnySchema, Out>(
     retry,
     timeoutMs: def.timeoutMs,
     run: def.run,
-    then: (next) => makeChain([self, ...stepsOf(next)]),
+    then: (next) => makeChain([...tasksOf(self), ...tasksOf(next)]),
   };
   return self;
 }
 
-export function makeChain<S extends AnySchema, Out>(steps: readonly AnyTask[]): Chain<S, Out> {
+export function makeChain<S extends AnySchema, Out>(tasks: readonly WorkflowTask[]): Chain<S, Out> {
   return {
     kind: "chain",
-    steps,
-    then: (next) => makeChain<S, ComposableOutput<typeof next>>([...steps, ...stepsOf(next)]),
+    steps: tasks.map(({ task }) => task),
+    tasks,
+    then: (next) => makeChain<S, ComposableOutput<typeof next>>([...tasks, ...tasksOf(next)]),
   };
 }
 
-export function stepsOf(item: Composable): readonly AnyTask[] {
-  return item.kind === "workflow" ? item.steps : [item];
+export function tasksOf(item: Composable): readonly WorkflowTask[] {
+  return item.kind === "workflow" ? item.tasks : [{ task: item, workflowPath: [] }];
 }
 
 export async function validateInput<S extends AnySchema>(

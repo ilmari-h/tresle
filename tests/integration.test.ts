@@ -15,6 +15,7 @@ import {
   TASKS_STREAM,
   type HistoryKey,
   type HistoryRecord,
+  type ExecutionEvent,
 } from "@tresle/tasks/internal";
 import { worker, type Logger, type RunningWorker } from "@tresle/worker";
 import { z } from "zod";
@@ -66,6 +67,13 @@ async function waitForHistory(runId: string, step: HistoryKey, timeoutMs = 10_00
   throw new Error(`no history for ${runId}#${step} after ${timeoutMs}ms`);
 }
 
+async function readEvent(runId: string, eventId: string): Promise<ExecutionEvent | undefined> {
+  const stored = await jsm.streams.getMessage(HISTORY_STREAM, {
+    last_by_subj: subjects.event(runId, eventId),
+  });
+  return stored?.json<ExecutionEvent>();
+}
+
 describe("workflows", () => {
   test("a two-step workflow passes the output of step 0 to step 1", async () => {
     const id = uid();
@@ -88,8 +96,20 @@ describe("workflows", () => {
 
     const { runId } = await client.trigger(wf, { a: 1, b: 2 });
 
-    expect(await waitForHistory(runId, 0)).toMatchObject({ status: "completed", output: { someNumber: 3 } });
-    expect(await waitForHistory(runId, 1)).toMatchObject({ status: "completed", output: null });
+    expect(await waitForHistory(runId, 0)).toMatchObject({
+      status: "completed",
+      output: { someNumber: 3 },
+      node: { taskId: sum.id, parentWorkflowId: wf.id, workflowPath: [wf.id] },
+    });
+    expect(await waitForHistory(runId, 1)).toMatchObject({
+      status: "completed",
+      output: null,
+      node: { taskId: logResult.id, parentWorkflowId: wf.id, workflowPath: [wf.id], parentNodeId: `${runId}:0` },
+    });
+    expect(await readEvent(runId, `${runId}:0:1:task_started`)).toMatchObject({
+      type: "task_started",
+      node: { nodeId: `${runId}:0`, taskId: sum.id },
+    });
     expect(seen).toEqual([3]);
     expect(logger.lines.some((l) => l.includes("we got 3"))).toBeTrue();
   });
@@ -114,7 +134,20 @@ describe("workflows", () => {
     const { runId } = await client.trigger(level5, { value: 0 });
 
     expect(level5.steps.map((step) => step.id)).toEqual(tasks.map((item) => item.id));
-    expect(await waitForHistory(runId, 4)).toMatchObject({ status: "completed", output: { value: 5 } });
+    expect(await client.getHistory(runId, 0)).toEqual(await readHistory(jsm, runId, 0));
+    for (let step = 0; step < tasks.length; step++) {
+      expect(await waitForHistory(runId, step)).toMatchObject({
+        status: "completed",
+        node: {
+          nodeId: `${runId}:${step}`,
+          taskId: tasks[step]!.id,
+          parentWorkflowId: `level-${step + 1}-${id}`,
+          workflowPath: Array.from({ length: 5 - step }, (_, index) => `level-${step + index + 1}-${id}`).reverse(),
+          ...(step > 0 ? { parentNodeId: `${runId}:${step - 1}` } : {}),
+        },
+      });
+    }
+    expect(await waitForHistory(runId, 4)).toMatchObject({ output: { value: 5 } });
   });
 
   test("a step waits until a worker registers its task", async () => {
@@ -246,7 +279,7 @@ describe("tasks", () => {
     await start([typed]);
     const runId = uid();
     await jetstream(nc).publish(subjects.task(typed.id), encodeJson({ input: { n: "x" } }), {
-      headers: makeHeaders({ runId, step: 0, next: [] }),
+      headers: makeHeaders({ runId, step: 0, node: { nodeId: `${runId}:0`, step: 0, taskId: typed.id }, next: [] }),
     });
 
     expect(await waitForHistory(runId, 0)).toMatchObject({
@@ -410,16 +443,19 @@ describe("streams", () => {
 
   test("the client and the worker do not change a stream that exists", async () => {
     const threeDays = nanos(3 * 24 * 60 * 60 * 1000);
-    await withHistoryConfig({ max_age: threeDays, subjects: ["tresle.history.>", "ops.extra.>"] }, async () => {
-      const c = await createClient({ servers });
-      await c.close();
-      const t = task({ id: `noop-${uid()}`, input: z.object({}), run: () => {} });
-      await start([t]);
+    await withHistoryConfig(
+      { max_age: threeDays, subjects: ["tresle.history.>", "ops.extra.>"] },
+      async () => {
+        const c = await createClient({ servers });
+        await c.close();
+        const t = task({ id: `noop-${uid()}`, input: z.object({}), run: () => {} });
+        await start([t]);
 
-      const cfg = (await jsm.streams.info(HISTORY_STREAM)).config;
-      expect(cfg.max_age).toBe(threeDays);
-      expect(cfg.subjects).toEqual(["tresle.history.>", "ops.extra.>"]);
-    });
+        const cfg = (await jsm.streams.info(HISTORY_STREAM)).config;
+        expect(cfg.max_age).toBe(threeDays);
+        expect(cfg.subjects).toEqual(["tresle.history.>", "ops.extra.>"]);
+      },
+    );
   });
 
   test("a missing stream is created only in create mode", async () => {

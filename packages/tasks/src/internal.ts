@@ -17,7 +17,7 @@ export const Header = {
   RunId: "Tresle-Run-Id",
   Step: "Tresle-Step",
   WorkflowId: "Tresle-Workflow",
-  /** Comma-separated task ids of the steps after this one. */
+  Node: "Tresle-Node",
   Next: "Tresle-Next",
 } as const;
 
@@ -25,6 +25,7 @@ export const subjects = {
   task: (taskId: string) => `tresle.task.${taskId}`,
   workflow: (workflowId: string) => `tresle.workflow.${workflowId}`,
   history: (runId: string, key: HistoryKey) => `tresle.history.${runId}.${key}`,
+  event: (runId: string, eventId: string) => `tresle.history.${runId}.event.${eventId}`,
   maxDeliveriesAdvisory: `$JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES.${TASKS_STREAM}.*`,
 };
 
@@ -135,15 +136,35 @@ export interface StepHeaders {
   runId: string;
   step: number;
   workflowId?: string;
-  next: string[];
+  node?: RunTaskNode;
+  next: RunTaskNode[];
 }
+
+export interface RunTaskNode {
+  nodeId: string;
+  step: number;
+  taskId: string;
+  parentWorkflowId?: string;
+  workflowPath?: string[];
+  parentNodeId?: string;
+}
+
+export type ExecutionEvent = {
+  eventId: string;
+  type: "task_started" | "task_retrying";
+  runId: string;
+  node: RunTaskNode;
+  attempt: number;
+  at: string;
+};
 
 export function makeHeaders(h: StepHeaders): MsgHdrs {
   const hdrs = natsHeaders();
   hdrs.set(Header.RunId, h.runId);
   hdrs.set(Header.Step, String(h.step));
   if (h.workflowId) hdrs.set(Header.WorkflowId, h.workflowId);
-  if (h.next.length > 0) hdrs.set(Header.Next, h.next.join(","));
+  if (h.node) hdrs.set(Header.Node, JSON.stringify(h.node));
+  if (h.next.length > 0) hdrs.set(Header.Next, JSON.stringify(h.next));
   return hdrs;
 }
 
@@ -154,19 +175,30 @@ export function readHeaders(hdrs: MsgHdrs | undefined): StepHeaders {
     throw new Error(`message has no valid ${Header.RunId} or ${Header.Step} header`);
   }
   const workflowId = hdrs?.get(Header.WorkflowId) || undefined;
-  const next = (hdrs?.get(Header.Next) ?? "").split(",").filter(Boolean);
-  return { runId, step, workflowId, next };
+  const node = parseHeaderJson<RunTaskNode>(hdrs?.get(Header.Node), Header.Node);
+  const next = parseHeaderJson<RunTaskNode[]>(hdrs?.get(Header.Next), Header.Next) ?? [];
+  return { runId, step, workflowId, node, next };
+}
+
+function parseHeaderJson<T>(value: string | undefined, name: string): T | undefined {
+  if (!value) return undefined;
+  try {
+    return JSON.parse(value) as T;
+  } catch {
+    throw new Error(`message has an invalid ${name} header`);
+  }
 }
 
 const encoder = new TextEncoder();
 
 export function encodeJson(value: unknown): Uint8Array {
+  // TODO Safety?
   return encoder.encode(JSON.stringify(value ?? null));
 }
 
 export type HistoryRecord =
-  | { status: "completed"; output: unknown; attempt: number; at: string }
-  | { status: "failed"; error: { name: string; message: string }; attempt: number; at: string };
+  | { status: "completed"; output: unknown; attempt: number; at: string; node?: RunTaskNode }
+  | { status: "failed"; error: { name: string; message: string }; attempt: number; at: string; node?: RunTaskNode };
 
 export async function readHistory(
   jsm: JetStreamManager,
@@ -203,6 +235,23 @@ export async function writeHistoryOnce(
     throw err;
   }
 }
+
+export async function appendExecutionEvent(
+  js: JetStreamClient,
+  event: ExecutionEvent,
+): Promise<void> {
+  try {
+    await js.publish(subjects.event(event.runId, event.eventId), encodeJson(event), {
+      expect: { lastSubjectSequence: 0 },
+    });
+  } catch (err) {
+    if (err instanceof JetStreamApiError && err.code === JetStreamApiCodes.StreamWrongLastSequence) {
+      return;
+    }
+    throw err;
+  }
+}
+
 
 export { isNonRetryable } from "./errors.ts";
 export { retryDelayMs, validateInput } from "./task.ts";
