@@ -18,7 +18,7 @@ import {
   type HistoryKey,
   type HistoryRecord,
   type StepHeaders,
-} from "@trestle/tasks/internal";
+} from "@tresle/tasks/internal";
 
 export class WorkerJetStream {
   private constructor(

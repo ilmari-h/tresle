@@ -3,27 +3,27 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "trestle",
+      "name": "tresle",
       "devDependencies": {
         "@nats-io/jetstream": "^3.4.0",
         "@nats-io/transport-node": "^3.4.0",
-        "@trestle/tasks": "workspace:*",
-        "@trestle/worker": "workspace:*",
+        "@tresle/tasks": "workspace:*",
+        "@tresle/worker": "workspace:*",
         "@types/bun": "^1.3.0",
         "typescript": "^5.9.0",
         "zod": "^4",
       },
     },
     "examples/basic": {
-      "name": "@trestle/example-basic",
+      "name": "@tresle/example-basic",
       "dependencies": {
-        "@trestle/tasks": "workspace:*",
-        "@trestle/worker": "workspace:*",
+        "@tresle/tasks": "workspace:*",
+        "@tresle/worker": "workspace:*",
         "zod": "^4.0.0",
       },
     },
     "packages/tasks": {
-      "name": "@trestle/tasks",
+      "name": "@tresle/tasks",
       "version": "0.1.0",
       "dependencies": {
         "@nats-io/jetstream": "^3.4.0",
@@ -38,12 +38,12 @@
       },
     },
     "packages/worker": {
-      "name": "@trestle/worker",
+      "name": "@tresle/worker",
       "version": "0.1.0",
       "dependencies": {
         "@nats-io/jetstream": "^3.4.0",
         "@nats-io/transport-node": "^3.4.0",
-        "@trestle/tasks": "workspace:*",
+        "@tresle/tasks": "workspace:*",
       },
     },
   },
@@ -60,11 +60,11 @@
 
     "@standard-schema/spec": ["@standard-schema/spec@1.1.0", "", {}, "sha512-l2aFy5jALhniG5HgqrD6jXLi/rUWrKvqN/qJx6yoJsgKhblVd+iqqU4RCXavm/jPityDo5TCvKMnpjKnOriy0w=="],
 
-    "@trestle/example-basic": ["@trestle/example-basic@workspace:examples/basic"],
+    "@tresle/example-basic": ["@tresle/example-basic@workspace:examples/basic"],
 
-    "@trestle/tasks": ["@trestle/tasks@workspace:packages/tasks"],
+    "@tresle/tasks": ["@tresle/tasks@workspace:packages/tasks"],
 
-    "@trestle/worker": ["@trestle/worker@workspace:packages/worker"],
+    "@tresle/worker": ["@tresle/worker@workspace:packages/worker"],
 
     "@types/bun": ["@types/bun@1.4.4", "", { "dependencies": { "bun-types": "1.4.4" } }, "sha512-9wkRDXUXK124pEnAutE6n/l18j+i9GC5IAHK8TmX/2nlySETmky0OU6yL5U8pW1AoKh++AN9auDCr647BfurjQ=="],
 

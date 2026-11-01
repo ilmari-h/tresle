@@ -1,5 +1,5 @@
 {
-  "name": "trestle",
+  "name": "tresle",
   "private": true,
   "type": "module",
   "workspaces": [
@@ -14,8 +14,8 @@
     "@types/bun": "^1.3.0",
     "typescript": "^5.9.0",
     "zod": "^4",
-    "@trestle/tasks": "workspace:*",
-    "@trestle/worker": "workspace:*",
+    "@tresle/tasks": "workspace:*",
+    "@tresle/worker": "workspace:*",
     "@nats-io/jetstream": "^3.4.0",
     "@nats-io/transport-node": "^3.4.0"
   }

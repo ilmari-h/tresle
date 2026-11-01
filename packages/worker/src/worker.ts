@@ -9,14 +9,14 @@ import {
   type NatsConnection,
   type NodeConnectionOptions,
 } from "@nats-io/transport-node";
-import type { AnyTask, AnyWorkflow } from "@trestle/tasks";
+import type { AnyTask, AnyWorkflow } from "@tresle/tasks";
 import {
   ADVISORIES_STREAM,
   consumerNames,
   REAPER_CONSUMER,
   subjects,
   TASKS_STREAM,
-} from "@trestle/tasks/internal";
+} from "@tresle/tasks/internal";
 import { sleep, toDelayFn, type PullBackoff } from "./backoff.ts";
 import { executeTask, executeWorkflow, type Env } from "./execute.ts";
 import { WorkerJetStream } from "./jetstream.ts";
@@ -197,7 +197,7 @@ async function run(
   const summary = registrations.map(
     ({ item, concurrency }) => `${item.kind}:${item.id} x${concurrency}`,
   );
-  opts.logger.info(`trestle worker started: ${summary.join(", ")}`);
+  opts.logger.info(`tresle worker started: ${summary.join(", ")}`);
 
   return {
     connection: nc,

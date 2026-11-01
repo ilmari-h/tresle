@@ -1,5 +1,5 @@
 {
-  "name": "@trestle/example-basic",
+  "name": "@tresle/example-basic",
   "private": true,
   "type": "module",
   "scripts": {
@@ -7,8 +7,8 @@
     "trigger": "NODE_ENV=development bun run trigger.ts"
   },
   "dependencies": {
-    "@trestle/tasks": "workspace:*",
-    "@trestle/worker": "workspace:*",
+    "@tresle/tasks": "workspace:*",
+    "@tresle/worker": "workspace:*",
     "zod": "^4.0.0"
   }
 }

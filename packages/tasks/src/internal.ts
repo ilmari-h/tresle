@@ -8,23 +8,23 @@ import {
 } from "@nats-io/jetstream";
 import { headers as natsHeaders, nanos, type MsgHdrs } from "@nats-io/transport-node";
 
-export const TASKS_STREAM = "TRESTLE_TASKS";
-export const HISTORY_STREAM = "TRESTLE_HISTORY";
-export const ADVISORIES_STREAM = "TRESTLE_ADVISORIES";
+export const TASKS_STREAM = "TRESLE_TASKS";
+export const HISTORY_STREAM = "TRESLE_HISTORY";
+export const ADVISORIES_STREAM = "TRESLE_ADVISORIES";
 export const REAPER_CONSUMER = "reaper";
 
 export const Header = {
-  RunId: "Trestle-Run-Id",
-  Step: "Trestle-Step",
-  WorkflowId: "Trestle-Workflow",
+  RunId: "Tresle-Run-Id",
+  Step: "Tresle-Step",
+  WorkflowId: "Tresle-Workflow",
   /** Comma-separated task ids of the steps after this one. */
-  Next: "Trestle-Next",
+  Next: "Tresle-Next",
 } as const;
 
 export const subjects = {
-  task: (taskId: string) => `trestle.task.${taskId}`,
-  workflow: (workflowId: string) => `trestle.workflow.${workflowId}`,
-  history: (runId: string, key: HistoryKey) => `trestle.history.${runId}.${key}`,
+  task: (taskId: string) => `tresle.task.${taskId}`,
+  workflow: (workflowId: string) => `tresle.workflow.${workflowId}`,
+  history: (runId: string, key: HistoryKey) => `tresle.history.${runId}.${key}`,
   maxDeliveriesAdvisory: `$JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES.${TASKS_STREAM}.*`,
 };
 
@@ -54,14 +54,14 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 export const DEFAULT_STREAMS: readonly StreamConfig[] = [
   {
     name: TASKS_STREAM,
-    subjects: ["trestle.task.>", "trestle.workflow.>"],
+    subjects: ["tresle.task.>", "tresle.workflow.>"],
     retention: RetentionPolicy.Workqueue,
     storage: StorageType.File,
     duplicate_window: nanos(DAY_MS),
   },
   {
     name: HISTORY_STREAM,
-    subjects: ["trestle.history.>"],
+    subjects: ["tresle.history.>"],
     retention: RetentionPolicy.Limits,
     storage: StorageType.File,
     max_age: nanos(7 * DAY_MS),
@@ -97,7 +97,7 @@ async function ensureStream(jsm: JetStreamManager, cfg: StreamConfig, mode: Stre
     if (!(err instanceof JetStreamApiError && err.code === JetStreamApiCodes.StreamNotFound)) throw err;
     if (mode === "require") {
       throw new Error(
-        `stream ${cfg.name} does not exist. Create it on the NATS server before you start trestle. ` +
+        `stream ${cfg.name} does not exist. Create it on the NATS server before you start tresle. ` +
           `To create it automatically in local development, set NODE_ENV=development.`,
       );
     }
@@ -112,7 +112,7 @@ async function ensureStream(jsm: JetStreamManager, cfg: StreamConfig, mode: Stre
   const missing = (cfg.subjects ?? []).filter((s) => !existing.subjects?.includes(s));
   if (existing.retention !== cfg.retention || missing.length > 0) {
     throw new Error(
-      `stream ${cfg.name} is not compatible with trestle. ` +
+      `stream ${cfg.name} is not compatible with tresle. ` +
         `Set retention to "${cfg.retention}" (now "${existing.retention}") ` +
         `and include the subjects ${JSON.stringify(cfg.subjects)}.`,
     );

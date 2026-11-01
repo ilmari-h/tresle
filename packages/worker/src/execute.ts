@@ -1,5 +1,5 @@
 import type { JsMsg } from "@nats-io/jetstream";
-import type { AnyTask, AnyWorkflow, TaskContext } from "@trestle/tasks";
+import type { AnyTask, AnyWorkflow, TaskContext } from "@tresle/tasks";
 import {
   isNonRetryable,
   readHeaders,
@@ -8,7 +8,7 @@ import {
   type HistoryRecord,
   type StepHeaders,
   type TaskMessage,
-} from "@trestle/tasks/internal";
+} from "@tresle/tasks/internal";
 import type { WorkerJetStream } from "./jetstream.ts";
 import { prefixed, type Logger } from "./logger.ts";
 
@@ -190,7 +190,7 @@ function parseHeaders(env: Env, msg: JsMsg): StepHeaders | undefined {
     return readHeaders(msg.headers);
   } catch (err) {
     env.logger.error(`dropping message ${msg.subject} seq ${msg.seq}:`, err);
-    msg.term("invalid trestle headers");
+    msg.term("invalid tresle headers");
     return undefined;
   }
 }

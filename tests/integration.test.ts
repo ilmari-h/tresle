@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { jetstream, jetstreamManager, type JetStreamManager, type StreamConfig } from "@nats-io/jetstream";
 import { connect, nanos, nuid, type NatsConnection } from "@nats-io/transport-node";
-import { createClient, NonRetryableError, task, workflow, type Client } from "@trestle/tasks";
+import { createClient, NonRetryableError, task, workflow, type Client } from "@tresle/tasks";
 import {
   consumerNames,
   ADVISORIES_STREAM,
@@ -15,8 +15,8 @@ import {
   TASKS_STREAM,
   type HistoryKey,
   type HistoryRecord,
-} from "@trestle/tasks/internal";
-import { worker, type Logger, type RunningWorker } from "@trestle/worker";
+} from "@tresle/tasks/internal";
+import { worker, type Logger, type RunningWorker } from "@tresle/worker";
 import { z } from "zod";
 
 const servers = process.env.NATS_URL ?? "nats://localhost:4222";
@@ -387,7 +387,7 @@ describe("streams", () => {
 
   test("the client and the worker do not change a stream that exists", async () => {
     const threeDays = nanos(3 * 24 * 60 * 60 * 1000);
-    await withHistoryConfig({ max_age: threeDays, subjects: ["trestle.history.>", "ops.extra.>"] }, async () => {
+    await withHistoryConfig({ max_age: threeDays, subjects: ["tresle.history.>", "ops.extra.>"] }, async () => {
       const c = await createClient({ servers });
       await c.close();
       const t = task({ id: `noop-${uid()}`, input: z.object({}), run: () => {} });
@@ -395,13 +395,13 @@ describe("streams", () => {
 
       const cfg = (await jsm.streams.info(HISTORY_STREAM)).config;
       expect(cfg.max_age).toBe(threeDays);
-      expect(cfg.subjects).toEqual(["trestle.history.>", "ops.extra.>"]);
+      expect(cfg.subjects).toEqual(["tresle.history.>", "ops.extra.>"]);
     });
   });
 
   test("a missing stream is created only in create mode", async () => {
     await jsm.streams.delete(ADVISORIES_STREAM);
-    await expect(ensureStreams(jsm, "require")).rejects.toThrow(/stream TRESTLE_ADVISORIES does not exist/);
+    await expect(ensureStreams(jsm, "require")).rejects.toThrow(/stream TRESLE_ADVISORIES does not exist/);
     await ensureStreams(jsm, "create");
     expect((await jsm.streams.info(ADVISORIES_STREAM)).config.subjects).toEqual([subjects.maxDeliveriesAdvisory]);
   });
@@ -419,9 +419,9 @@ describe("streams", () => {
     }
   });
 
-  test("a stream without the trestle subjects is rejected", async () => {
+  test("a stream without the tresle subjects is rejected", async () => {
     await withHistoryConfig({ subjects: ["ops.other.>"] }, async () => {
-      await expect(createClient({ servers })).rejects.toThrow(/stream TRESTLE_HISTORY is not compatible/);
+      await expect(createClient({ servers })).rejects.toThrow(/stream TRESLE_HISTORY is not compatible/);
     });
   });
 });

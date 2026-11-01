@@ -1,4 +1,4 @@
-import { createClient } from "@trestle/tasks";
+import { createClient } from "@tresle/tasks";
 import { ourWorkflow } from "./myworkflow.ts";
 
 const client = await createClient({ servers: process.env.NATS_URL ?? "nats://localhost:4222" });

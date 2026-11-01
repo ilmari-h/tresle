@@ -1,5 +1,5 @@
-import { NonRetryableError, task, workflow } from "@trestle/tasks";
-import type { Logger } from "@trestle/worker";
+import { NonRetryableError, task, workflow } from "@tresle/tasks";
+import type { Logger } from "@tresle/worker";
 import { z } from "zod";
 
 export const newStats = (): Stats => ({ executions: new Map(), startedBy: new Map(), inFlight: new Map(), maxInFlight: new Map() });

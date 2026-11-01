@@ -1,5 +1,5 @@
 import { expect, expectTypeOf, test } from "bun:test";
-import { task, workflow, type Client, type TriggerInput } from "@trestle/tasks";
+import { task, workflow, type Client, type TriggerInput } from "@tresle/tasks";
 import { z } from "zod";
 
 const sum = task({

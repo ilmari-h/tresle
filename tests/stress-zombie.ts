@@ -1,7 +1,7 @@
 // Worker in its own process. On its first `double` executions it blocks the event loop past the
 // lease, so the server delivers the message to another worker, and then it writes its result late.
 // Usage: bun run tests/stress-zombie.ts <prefix> <servers> <ackWaitMs> <zombies>
-import { worker } from "@trestle/worker";
+import { worker } from "@tresle/worker";
 import { makeTasks, newStats, roll } from "./stress-tasks.ts";
 
 const [prefix, servers, ackWaitArg, zombiesArg] = process.argv.slice(2);

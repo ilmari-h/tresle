@@ -1,4 +1,4 @@
-import { worker } from "@trestle/worker";
+import { worker } from "@tresle/worker";
 import { logResult, ourWorkflow, sum } from "./myworkflow.ts";
 
 const running = await worker

@@ -1,5 +1,5 @@
 {
-  "name": "@trestle/tasks",
+  "name": "@tresle/tasks",
   "version": "0.1.0",
   "type": "module",
   "exports": {

@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { jetstreamManager, type JetStreamManager } from "@nats-io/jetstream";
 import { connect, nuid, type NatsConnection } from "@nats-io/transport-node";
-import { createClient, type Client } from "@trestle/tasks";
+import { createClient, type Client } from "@tresle/tasks";
 import {
   ADVISORIES_STREAM,
   consumerNames,
@@ -11,8 +11,8 @@ import {
   TASKS_STREAM,
   type HistoryKey,
   type HistoryRecord,
-} from "@trestle/tasks/internal";
-import { worker, type RunningWorker } from "@trestle/worker";
+} from "@tresle/tasks/internal";
+import { worker, type RunningWorker } from "@tresle/worker";
 import { makeTasks, newStats, quiet, roll, type Stats, type Tasks } from "./stress-tasks.ts";
 
 const servers = process.env.NATS_URL ?? "nats://localhost:4222";
@@ -58,7 +58,7 @@ async function crash(w: RunningWorker): Promise<void> {
 }
 
 async function historyCounts(runIds: Set<string>): Promise<Map<string, number>> {
-  const info = await jsm.streams.info(HISTORY_STREAM, { subjects_filter: "trestle.history.>" });
+  const info = await jsm.streams.info(HISTORY_STREAM, { subjects_filter: "tresle.history.>" });
   const counts = new Map<string, number>();
   for (const [subject, count] of Object.entries(info.state.subjects ?? {})) {
     const [, , runId, key] = subject.split(".");

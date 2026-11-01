@@ -1,5 +1,5 @@
 import type { JsMsg } from "@nats-io/jetstream";
-import { consumerNames, readHeaders } from "@trestle/tasks/internal";
+import { consumerNames, readHeaders } from "@tresle/tasks/internal";
 import type { Env } from "./execute.ts";
 
 interface MaxDeliveriesAdvisory {

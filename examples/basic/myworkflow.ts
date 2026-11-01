@@ -1,4 +1,4 @@
-import { task, workflow } from "@trestle/tasks";
+import { task, workflow } from "@tresle/tasks";
 import { z } from "zod";
 
 export const sum = task({
