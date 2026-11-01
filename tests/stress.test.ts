@@ -31,7 +31,6 @@ const CLIENTS = 3;
 const ACK_WAIT_MS = 3000;
 const CONCURRENCY = 4;
 const SETTLE_TIMEOUT_MS = 90_000;
-const ZOMBIES = 1;
 
 let nc: NatsConnection;
 let jsm: JetStreamManager;
@@ -76,33 +75,6 @@ async function historyCounts(runIds: Set<string>): Promise<Map<string, number>> 
   return counts;
 }
 
-/** Starts tests/stress-zombie.ts in its own process, because it blocks its event loop. */
-function startZombie(prefix: string) {
-  const proc = Bun.spawn(["bun", "run", `${import.meta.dir}/stress-zombie.ts`, prefix, servers, String(ACK_WAIT_MS), String(ZOMBIES)], {
-    stdout: "pipe",
-    stderr: "inherit",
-  });
-  const lines: string[] = [];
-  let onReady: () => void = () => {};
-  const ready = new Promise<void>((resolve) => (onReady = resolve));
-  const done = (async () => {
-    let buf = "";
-    for await (const chunk of proc.stdout.pipeThrough(new TextDecoderStream())) {
-      buf += chunk;
-      const parts = buf.split("\n");
-      buf = parts.pop()!;
-      for (const line of parts) {
-        lines.push(line);
-        if (line === "ZOMBIE-READY") onReady();
-      }
-    }
-    await proc.exited;
-    onReady();
-    return lines;
-  })();
-  return { ready, done };
-}
-
 type RunState = { terminal: false; reason: string } | { terminal: true; outcome: "completed" | "failed"; at: HistoryKey; record: HistoryRecord };
 
 async function runState(runId: string): Promise<RunState> {
@@ -129,9 +101,6 @@ async function runStress(composition: StressComposition): Promise<void> {
     workers.push(await startWorker("w-all-2", (t) => [t.wf, t.add, t.double, t.finish], prefix, stats, composition));
     workers.push(await startWorker("w-front", (t) => [t.add, t.double], prefix, stats, composition));
     workers.push(await startWorker("w-back", (t) => [t.wf, t.finish], prefix, stats, composition));
-
-    const zombie = startZombie(prefix);
-    await zombie.ready;
 
     for (let i = 0; i < CLIENTS; i++) clients.push(await createClient({ servers }));
     const wf = makeTasks(prefix, "client", stats, { composition }).wf;
@@ -201,12 +170,6 @@ async function runStress(composition: StressComposition): Promise<void> {
       }
     }
 
-    // The zombie lost each race: another worker recorded the step first, and the zombie discarded its late result.
-    const zombieOut = await zombie.done;
-    const started = zombieOut.filter((l) => l.startsWith("ZOMBIE-START")).length;
-    const discarded = zombieOut.filter((l) => l.includes("discarding this result")).length;
-    expect({ last: zombieOut.at(-1), started, discarded }).toEqual({ last: "ZOMBIE-DONE", started: ZOMBIES, discarded: ZOMBIES });
-
     // First record wins: no history subject has more than one record.
     const counts = await historyCounts(new Set(runIds));
     expect([...counts].filter(([, n]) => n !== 1)).toEqual([]);
@@ -239,7 +202,7 @@ async function runStress(composition: StressComposition): Promise<void> {
 
     const extra = [...stats.executions].filter(([, n]) => n > 1).length;
     console.log(
-      `stress (${composition}): ${RUNS} runs, ${takenOver} tasks taken over after a crash, ${ZOMBIES} late writes rejected, ${extra} tasks run more than once`,
+      `stress (${composition}): ${RUNS} runs, ${takenOver} tasks taken over after a crash, ${extra} tasks run more than once`,
     );
   } finally {
     await Promise.all(workers.map((w) => w.stop().catch(() => {})));

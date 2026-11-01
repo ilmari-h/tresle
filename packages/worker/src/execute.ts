@@ -12,10 +12,12 @@ import {
   type TaskMessage,
 } from "@tresle/tasks/internal";
 import type { WorkerJetStream } from "./jetstream.ts";
+import type { Heartbeats } from "./heartbeats.ts";
 import { prefixed, type Logger } from "./logger.ts";
 
 export interface Env {
   jetstream: WorkerJetStream;
+  heartbeats: Heartbeats;
   logger: Logger;
   ackWaitMs: number;
   stopSignal: AbortSignal;
@@ -26,6 +28,15 @@ export async function executeTask(
   task: AnyTask,
   msg: JsMsg,
 ): Promise<void> {
+  const lease = await env.heartbeats.start(msg, task.timeoutMs);
+  try {
+    await executeTaskWithLease(env, task, msg);
+  } finally {
+    env.heartbeats.stop(lease);
+  }
+}
+
+async function executeTaskWithLease(env: Env, task: AnyTask, msg: JsMsg): Promise<void> {
   const h = parseHeaders(env, msg);
   if (!h) return;
   const attempt = msg.info.deliveryCount;
@@ -42,12 +53,6 @@ export async function executeTask(
     await ack(msg, log);
     return;
   }
-
-  // Heartbeat that says task is being worked on, always keep heartbeat below `ackWaitMs` i.e. the lease.
-  const heartbeat = setInterval(
-    () => msg.working(),
-    Math.floor(env.ackWaitMs / 3),
-  );
 
   // Build task context
   const timeout =
@@ -94,8 +99,6 @@ export async function executeTask(
     await ack(msg, log);
   } catch (err) {
     await handleFailure(env, task, h, msg, err, log);
-  } finally {
-    clearInterval(heartbeat);
   }
 }
 

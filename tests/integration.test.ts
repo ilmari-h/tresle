@@ -168,22 +168,79 @@ describe("workflows", () => {
 });
 
 describe("tasks", () => {
-  test("the heartbeat keeps a short lease alive for a task that runs longer than the lease", async () => {
+  test("the heartbeat keeps a short lease alive during CPU-heavy work", async () => {
     let calls = 0;
-    const long = task({
-      id: `long-${uid()}`,
+    const cpuHeavy = task({
+      id: `cpu-heavy-${uid()}`,
       input: z.object({}),
-      run: async () => {
+      timeoutMs: 5000,
+      run: () => {
         calls++;
-        await Bun.sleep(2500);
+        const deadline = performance.now() + 2500;
+        let checksum = 2166136261;
+        let iterations = 0;
+        while (performance.now() < deadline) {
+          checksum = Math.imul(checksum ^ iterations, 16777619);
+          iterations++;
+        }
+        return { checksum, iterations };
       },
     });
-    await start([long], { ackWaitMs: 900 });
+    await start([cpuHeavy], { ackWaitMs: 900 });
 
-    const { runId } = await client.trigger(long, {});
+    const { runId } = await client.trigger(cpuHeavy, {});
 
-    expect(await waitForHistory(runId, 0)).toMatchObject({ status: "completed", attempt: 1 });
+    const record = await waitForHistory(runId, 0);
+    expect(record).toMatchObject({ status: "completed", attempt: 1 });
+    expect(record.status === "completed" && (record.output as { iterations: number }).iterations).toBeGreaterThan(1_000_000);
     expect(calls).toBe(1);
+  });
+
+  test("a task timeout stops heartbeats for an infinite CPU loop", async () => {
+    const taskId = `cpu-timeout-${uid()}`;
+    const proc = Bun.spawn(["bun", "run", `${import.meta.dir}/cpu-timeout-worker.ts`, taskId, servers], {
+      stdout: "pipe",
+      stderr: "inherit",
+    });
+    const reader = proc.stdout.pipeThrough(new TextDecoderStream()).getReader();
+    let buffered = "";
+    const waitForLine = async (expected: string) => {
+      while (true) {
+        const newline = buffered.indexOf("\n");
+        if (newline >= 0) {
+          const line = buffered.slice(0, newline);
+          buffered = buffered.slice(newline + 1);
+          if (line === expected) return;
+          continue;
+        }
+        const { value, done } = await reader.read();
+        if (done) throw new Error(`CPU worker exited before ${expected}`);
+        buffered += value;
+      }
+    };
+
+    try {
+      await waitForLine("CPU-READY");
+      const rescue = task({
+        id: taskId,
+        input: z.object({}),
+        timeoutMs: 1000,
+        retry: { maxAttempts: 3 },
+        run: () => "rescued",
+      });
+      const { runId } = await client.trigger(rescue, {});
+      await waitForLine("CPU-START");
+      await start([rescue], { ackWaitMs: 500 });
+
+      expect(await waitForHistory(runId, 0)).toMatchObject({
+        status: "completed",
+        output: "rescued",
+        attempt: 2,
+      });
+    } finally {
+      proc.kill();
+      await proc.exited;
+    }
   });
 
   test("a retryable error is retried, and the run completes one time", async () => {

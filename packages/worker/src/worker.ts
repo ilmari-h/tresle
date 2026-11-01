@@ -19,6 +19,7 @@ import {
 } from "@tresle/tasks/internal";
 import { sleep, toDelayFn, type PullBackoff } from "./backoff.ts";
 import { executeTask, executeWorkflow, type Env } from "./execute.ts";
+import { Heartbeats } from "./heartbeats.ts";
 import { WorkerJetStream } from "./jetstream.ts";
 import { consoleLogger, type Logger } from "./logger.ts";
 import { reap } from "./reaper.ts";
@@ -108,6 +109,7 @@ export class WorkerBuilder {
         ackWaitMs,
         logger,
         pullDelay,
+        connectionOptions: rest,
       });
     } catch (err) {
       await nc.close();
@@ -125,13 +127,16 @@ async function run(
     ackWaitMs: number;
     logger: Logger;
     pullDelay: (failures: number) => number;
+    connectionOptions: NodeConnectionOptions;
   },
 ): Promise<RunningWorker> {
   const jetstream = await WorkerJetStream.create(nc);
   await jetstream.ensureStreams();
+  const heartbeats = await Heartbeats.create(opts.connectionOptions, opts.ackWaitMs);
   const stop = new AbortController();
   const env: Env = {
     jetstream,
+    heartbeats,
     logger: opts.logger,
     ackWaitMs: opts.ackWaitMs,
     stopSignal: stop.signal,
@@ -199,13 +204,16 @@ async function run(
   );
   opts.logger.info(`tresle worker started: ${summary.join(", ")}`);
 
+  let stopPromise: Promise<void> | undefined;
   return {
     connection: nc,
-    stop: async () => {
-      stop.abort();
-      await Promise.all(loops);
-      await nc.drain();
-    },
+    stop: () =>
+      (stopPromise ??= (async () => {
+        stop.abort();
+        await Promise.all(loops);
+        await heartbeats.close();
+        await nc.drain();
+      })()),
   };
 }
 
