@@ -1,5 +1,22 @@
-export { task, type Task, type AnyTask, type Chain, type RetryPolicy, type TaskInput, type TaskOutput } from "./task.ts";
-export { workflow, type Workflow, type AnyWorkflow } from "./workflow.ts";
+export {
+  task,
+  type Task,
+  type AnyTask,
+  type Chain,
+  type Composable,
+  type ComposableInput,
+  type ComposableOutput,
+  type RetryPolicy,
+  type TaskInput,
+  type TaskOutput,
+} from "./task.ts";
+export {
+  workflow,
+  type Workflow,
+  type AnyWorkflow,
+  type WorkflowInput,
+  type WorkflowOutput,
+} from "./workflow.ts";
 export type { TaskContext } from "./context.ts";
 export { NonRetryableError, InputValidationError } from "./errors.ts";
 export {

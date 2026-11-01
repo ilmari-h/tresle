@@ -94,6 +94,29 @@ describe("workflows", () => {
     expect(logger.lines.some((l) => l.includes("we got 3"))).toBeTrue();
   });
 
+  test("workflows compose multiple levels deep", async () => {
+    const id = uid();
+    const tasks = Array.from({ length: 5 }, (_, index) =>
+      task({
+        id: `nested-${index}-${id}`,
+        input: z.object({ value: z.number() }),
+        run: ({ value }) => ({ value: value + 1 }),
+      }),
+    );
+
+    const level1 = workflow({ id: `level-1-${id}`, run: tasks[0]! });
+    const level2 = workflow({ id: `level-2-${id}`, run: level1.then(tasks[1]!) });
+    const level3 = workflow({ id: `level-3-${id}`, run: level2.then(tasks[2]!) });
+    const level4 = workflow({ id: `level-4-${id}`, run: level3.then(tasks[3]!) });
+    const level5 = workflow({ id: `level-5-${id}`, run: level4.then(tasks[4]!) });
+
+    await start([level5, ...tasks]);
+    const { runId } = await client.trigger(level5, { value: 0 });
+
+    expect(level5.steps.map((step) => step.id)).toEqual(tasks.map((item) => item.id));
+    expect(await waitForHistory(runId, 4)).toMatchObject({ status: "completed", output: { value: 5 } });
+  });
+
   test("a step waits until a worker registers its task", async () => {
     const id = uid();
     const first = task({ id: `first-${id}`, input: z.object({}), run: () => ({ v: 1 }) });

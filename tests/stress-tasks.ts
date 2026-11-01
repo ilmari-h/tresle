@@ -21,6 +21,13 @@ export interface Stats {
   maxInFlight: Map<string, number>;
 }
 
+export type StressComposition = "tasks" | "nested-workflows";
+
+interface MakeTasksOptions {
+  beforeRun?: (taskId: string, runId: string) => void;
+  composition?: StressComposition;
+}
+
 /**
  * Each worker gets its own task objects with the same ids, so the test can see
  * which worker ran what and check each worker's concurrency limit.
@@ -29,8 +36,9 @@ export function makeTasks(
   prefix: string,
   workerName: string,
   stats: Stats,
-  beforeRun?: (taskId: string, runId: string) => void,
+  options: MakeTasksOptions = {},
 ) {
+  const { beforeRun, composition = "tasks" } = options;
   const track = async <T>(taskId: string, runId: string, fn: () => Promise<T>): Promise<T> => {
     beforeRun?.(taskId, runId);
     const key = `${workerName}:${taskId}`;
@@ -83,7 +91,20 @@ export function makeTasks(
       }),
   });
 
-  const wf = workflow({ id: `${prefix}-wf`, run: add.then(double).then(finish) });
+  const wf =
+    composition === "tasks"
+      ? workflow({ id: `${prefix}-wf`, run: add.then(double).then(finish) })
+      : (() => {
+          const addWorkflow = workflow({ id: `${prefix}-nested-add`, run: add });
+          const mathWorkflow = workflow({ id: `${prefix}-nested-math`, run: addWorkflow.then(double) });
+          const wrappedMathWorkflow = workflow({ id: `${prefix}-nested-wrapped-math`, run: mathWorkflow });
+          const finishWorkflow = workflow({ id: `${prefix}-nested-finish`, run: finish });
+          const pipelineWorkflow = workflow({
+            id: `${prefix}-nested-pipeline`,
+            run: wrappedMathWorkflow.then(finishWorkflow),
+          });
+          return workflow({ id: `${prefix}-wf`, run: pipelineWorkflow });
+        })();
   return { add, double, finish, wf };
 }
 

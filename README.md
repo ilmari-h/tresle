@@ -46,7 +46,8 @@ export const logResult = task({
   run: (input, ctx) => ctx.info("we got " + input.someNumber),
 });
 
-export const ourWorkflow = workflow({ id: "our-workflow", run: sum.then(logResult) });
+export const sumWorkflow = workflow({ id: "sum-workflow", run: sum });
+export const ourWorkflow = workflow({ id: "our-workflow", run: sumWorkflow.then(logResult) });
 
 // Worker process
 await worker.withConfig({ servers: "nats://localhost:4222" }).register([ourWorkflow, sum, logResult]).start();
@@ -55,6 +56,8 @@ await worker.withConfig({ servers: "nats://localhost:4222" }).register([ourWorkf
 const client = await createClient({ servers: "nats://localhost:4222" });
 await client.trigger(ourWorkflow, { a: 1, b: 2 });
 ```
+
+A workflow can contain tasks and other workflows. Tresle checks each input and output boundary, then runs the flattened task sequence.
 
 ## JetStream layout
 
@@ -100,10 +103,26 @@ Required: the names, the subjects, and the retention. You can tune the other val
 
 The consumers belong to tresle. The worker creates and updates them, and they use the replicas of their stream.
 
+## Examples
+
+Run the five-level AI briefing agent:
+
+```sh
+docker compose up -d && bun run --cwd examples/agent demo
+```
+
+The agent plans research, gathers simulated evidence, writes a briefing, reviews it, revises it, and publishes it. Each role prints a `🤖 <role>` message.
+
+The small arithmetic example uses separate worker and trigger processes:
+
+```sh
+bun run --cwd examples/basic worker
+bun run --cwd examples/basic trigger
+```
+
 ## Develop
 
 1. Start NATS: `docker compose up -d`.
 2. Install: `bun install`.
 3. Type-check: `bun run typecheck`.
 4. Test: `bun test`. The tests need NATS on `NATS_URL`, default `nats://localhost:4222`. `bun test` sets `NODE_ENV=test`, so the tests create the streams.
-5. Run the example: `bun run --cwd examples/basic worker`, then `bun run --cwd examples/basic trigger` in a second shell. The scripts set `NODE_ENV=development`.

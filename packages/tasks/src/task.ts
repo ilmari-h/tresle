@@ -1,6 +1,7 @@
 import type { StandardSchemaV1 } from "@standard-schema/spec";
 import type { TaskContext } from "./context.ts";
 import { InputValidationError } from "./errors.ts";
+import type { AnyWorkflow, WorkflowInput, WorkflowOutput } from "./workflow.ts";
 
 export interface RetryPolicy {
   /** Default 5. */
@@ -31,7 +32,7 @@ export interface Task<Id extends string = string, S extends AnySchema = AnySchem
   readonly retry: Required<RetryPolicy>;
   readonly timeoutMs: number | undefined;
   readonly run: (input: StandardSchemaV1.InferOutput<S>, ctx: TaskContext) => Out | Promise<Out>;
-  then<N extends AnyTask>(next: N & ChainCheck<Out, N>): Chain<S, TaskOutput<N>>;
+  then<N extends Composable>(next: N & CompositionCheck<Out, N>): Chain<S, ComposableOutput<N>>;
 }
 
 export type AnyTask = Task<string, any, any>;
@@ -40,18 +41,32 @@ export type AnyTask = Task<string, any, any>;
 export type TaskInput<T extends AnyTask> = StandardSchemaV1.InferInput<T["input"]>;
 export type TaskOutput<T extends AnyTask> = Awaited<ReturnType<T["run"]>>;
 
-type ChainCheck<Out, N extends AnyTask> = [Awaited<Out>] extends [TaskInput<N>]
+export type Composable = AnyTask | AnyWorkflow;
+
+export type ComposableInput<T extends Composable> = T extends AnyTask
+  ? TaskInput<T>
+  : T extends AnyWorkflow
+    ? WorkflowInput<T>
+    : never;
+
+export type ComposableOutput<T extends Composable> = T extends AnyTask
+  ? TaskOutput<T>
+  : T extends AnyWorkflow
+    ? WorkflowOutput<T>
+    : never;
+
+export type CompositionCheck<Out, N extends Composable> = [Awaited<Out>] extends [ComposableInput<N>]
   ? unknown
   : {
-      "~error": "the output of the previous step does not match the input of this task";
+      "~error": "the output of the previous step does not match the input of the next task or workflow";
       previousOutput: Awaited<Out>;
-      expectedInput: TaskInput<N>;
+      expectedInput: ComposableInput<N>;
     };
 
 export interface Chain<S extends AnySchema = AnySchema, Out = unknown> {
   readonly kind: "chain";
   readonly steps: readonly AnyTask[];
-  then<N extends AnyTask>(next: N & ChainCheck<Out, N>): Chain<S, TaskOutput<N>>;
+  then<N extends Composable>(next: N & CompositionCheck<Out, N>): Chain<S, ComposableOutput<N>>;
 }
 
 const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
@@ -82,17 +97,21 @@ export function task<const Id extends string, S extends AnySchema, Out>(
     retry,
     timeoutMs: def.timeoutMs,
     run: def.run,
-    then: (next) => makeChain([self, next]),
+    then: (next) => makeChain([self, ...stepsOf(next)]),
   };
   return self;
 }
 
-function makeChain(steps: readonly AnyTask[]): Chain<any, any> {
+export function makeChain<S extends AnySchema, Out>(steps: readonly AnyTask[]): Chain<S, Out> {
   return {
     kind: "chain",
     steps,
-    then: (next) => makeChain([...steps, next]),
+    then: (next) => makeChain<S, ComposableOutput<typeof next>>([...steps, ...stepsOf(next)]),
   };
+}
+
+export function stepsOf(item: Composable): readonly AnyTask[] {
+  return item.kind === "workflow" ? item.steps : [item];
 }
 
 export async function validateInput<S extends AnySchema>(

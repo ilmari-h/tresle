@@ -168,7 +168,6 @@ export async function executeWorkflow(
   }
 }
 
-// TODO: triggering workflows from workflows?
 async function enqueueNext(
   env: Env,
   h: StepHeaders,

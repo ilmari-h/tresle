@@ -14,6 +14,14 @@
         "zod": "^4",
       },
     },
+    "examples/agent": {
+      "name": "@tresle/example-agent",
+      "dependencies": {
+        "@tresle/tasks": "workspace:*",
+        "@tresle/worker": "workspace:*",
+        "zod": "^4.0.0",
+      },
+    },
     "examples/basic": {
       "name": "@tresle/example-basic",
       "dependencies": {
@@ -59,6 +67,8 @@
     "@nats-io/transport-node": ["@nats-io/transport-node@3.4.0", "", { "dependencies": { "@nats-io/nats-core": "3.4.0", "@nats-io/nkeys": "2.0.3", "@nats-io/nuid": "3.0.0" } }, "sha512-hH7u7ejIBTFEJIZ8rIcMrHJI6wl+HhpO5sVFs1+ppmXa8RuB2+Lh1+UwTzZ5xTNNm1TKcRkYy+2qCV56qp8RxA=="],
 
     "@standard-schema/spec": ["@standard-schema/spec@1.1.0", "", {}, "sha512-l2aFy5jALhniG5HgqrD6jXLi/rUWrKvqN/qJx6yoJsgKhblVd+iqqU4RCXavm/jPityDo5TCvKMnpjKnOriy0w=="],
+
+    "@tresle/example-agent": ["@tresle/example-agent@workspace:examples/agent"],
 
     "@tresle/example-basic": ["@tresle/example-basic@workspace:examples/basic"],
 

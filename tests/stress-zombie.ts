@@ -10,15 +10,17 @@ let left = Number(zombiesArg);
 let blocking = 0;
 const stats = newStats();
 
-const t = makeTasks(prefix!, "zombie", stats, (taskId, runId) => {
-  if (!taskId.endsWith("-double") || left === 0) return;
-  // Only runs that would succeed on this attempt, so the late write is a "completed" record.
-  if (roll(runId + "poison") < 10 || roll(runId + "flaky-double") < 20) return;
-  left--;
-  blocking++;
-  console.log(`ZOMBIE-START ${runId}`);
-  Bun.sleepSync(ackWaitMs + 1500);
-  blocking--;
+const t = makeTasks(prefix!, "zombie", stats, {
+  beforeRun: (taskId, runId) => {
+    if (!taskId.endsWith("-double") || left === 0) return;
+    // Only runs that would succeed on this attempt, so the late write is a "completed" record.
+    if (roll(runId + "poison") < 10 || roll(runId + "flaky-double") < 20) return;
+    left--;
+    blocking++;
+    console.log(`ZOMBIE-START ${runId}`);
+    Bun.sleepSync(ackWaitMs + 1500);
+    blocking--;
+  },
 });
 
 const log = (m: string) => console.log(`ZOMBIE-LOG ${m}`);

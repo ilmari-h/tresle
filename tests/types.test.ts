@@ -1,5 +1,12 @@
 import { expect, expectTypeOf, test } from "bun:test";
-import { task, workflow, type Client, type TriggerInput } from "@tresle/tasks";
+import {
+  task,
+  workflow,
+  type Client,
+  type TriggerInput,
+  type WorkflowInput,
+  type WorkflowOutput,
+} from "@tresle/tasks";
 import { z } from "zod";
 
 const sum = task({
@@ -26,6 +33,16 @@ const withDefault = task({
   run: (input) => input.n,
 });
 
+const makeSumInput = task({
+  id: "types-make-sum-input",
+  input: z.number(),
+  run: (n) => ({ a: n, b: n }),
+});
+
+const sumWorkflow = workflow({ id: "types-sum-workflow", run: sum });
+const stringWorkflow = workflow({ id: "types-string-workflow", run: needsString });
+const logWorkflow = workflow({ id: "types-log-workflow", run: logResult });
+
 test("trigger input is the plain schema input type", () => {
   expectTypeOf<TriggerInput<typeof sum>>().toEqualTypeOf<{ a: number; b: number }>();
   expectTypeOf<TriggerInput<typeof withDefault>>().toEqualTypeOf<{ n?: number | undefined }>();
@@ -39,6 +56,35 @@ test("a chain rejects a step whose input does not match the previous output", ()
   sum.then(needsString);
   // @ts-expect-error logResult returns void
   sum.then(logResult).then(sum);
+});
+
+test("tasks, chains, and workflows compose with workflows", () => {
+  expectTypeOf<WorkflowInput<typeof sumWorkflow>>().toEqualTypeOf<{ a: number; b: number }>();
+  expectTypeOf<WorkflowOutput<typeof sumWorkflow>>().toEqualTypeOf<{ someNumber: number }>();
+  expect(makeSumInput.then(sumWorkflow).steps.map((step) => step.id)).toEqual([
+    "types-make-sum-input",
+    "types-sum",
+  ]);
+  expect(sumWorkflow.then(logResult).steps.map((step) => step.id)).toEqual(["types-sum", "types-log"]);
+  expect(makeSumInput.then(sumWorkflow).then(logResult).steps.map((step) => step.id)).toEqual([
+    "types-make-sum-input",
+    "types-sum",
+    "types-log",
+  ]);
+  expect(makeSumInput.then(sum).then(logWorkflow).steps.map((step) => step.id)).toEqual([
+    "types-make-sum-input",
+    "types-sum",
+    "types-log",
+  ]);
+  expect(sumWorkflow.then(logWorkflow).steps.map((step) => step.id)).toEqual(["types-sum", "types-log"]);
+  expect(workflow({ id: "types-wrapped-workflow", run: sumWorkflow }).steps.map((step) => step.id)).toEqual([
+    "types-sum",
+  ]);
+
+  // @ts-expect-error sum outputs a number field, but the workflow requires a string field
+  sum.then(stringWorkflow);
+  // @ts-expect-error the workflow outputs a number field, but the next task requires a string field
+  sumWorkflow.then(needsString);
 });
 
 test("trigger rejects wrong input", () => {

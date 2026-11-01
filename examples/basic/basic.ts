@@ -15,7 +15,6 @@ export const logResult = task({
   },
 });
 
-export const ourWorkflow = workflow({
-  id: "our-workflow",
-  run: sum.then(logResult),
-});
+export const sumWorkflow = workflow({ id: "sum-workflow", run: sum });
+
+export const ourWorkflow = workflow({ id: "our-workflow", run: sumWorkflow.then(logResult) });
