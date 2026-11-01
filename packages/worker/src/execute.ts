@@ -1,49 +1,60 @@
-import type { JetStreamClient, JetStreamManager, JsMsg } from "@nats-io/jetstream";
+import type { JsMsg } from "@nats-io/jetstream";
 import type { AnyTask, AnyWorkflow, TaskContext } from "@trestle/tasks";
 import {
-  encodeJson,
   isNonRetryable,
-  makeHeaders,
-  msgIds,
   readHeaders,
-  readHistory,
   retryDelayMs,
-  subjects,
   validateInput,
-  writeHistoryOnce,
   type HistoryRecord,
   type StepHeaders,
   type TaskMessage,
 } from "@trestle/tasks/internal";
+import type { WorkerJetStream } from "./jetstream.ts";
 import { prefixed, type Logger } from "./logger.ts";
 
 export interface Env {
-  js: JetStreamClient;
-  jsm: JetStreamManager;
+  jetstream: WorkerJetStream;
   logger: Logger;
   ackWaitMs: number;
   stopSignal: AbortSignal;
 }
 
-export async function executeTask(env: Env, task: AnyTask, msg: JsMsg): Promise<void> {
+export async function executeTask(
+  env: Env,
+  task: AnyTask,
+  msg: JsMsg,
+): Promise<void> {
   const h = parseHeaders(env, msg);
   if (!h) return;
   const attempt = msg.info.deliveryCount;
-  const log = prefixed(env.logger, `[${task.id} ${h.runId}#${h.step} attempt ${attempt}]`);
+  const log = prefixed(
+    env.logger,
+    `[${task.id} ${h.runId}#${h.step} attempt ${attempt}]`,
+  );
 
-  const existing = await readHistory(env.jsm, h.runId, h.step);
+  const existing = await env.jetstream.readHistory(h.runId, h.step);
   if (existing) {
     log.info(`already ${existing.status}, skipping`);
-    if (existing.status === "completed") await enqueueNext(env, h, existing.output);
+    if (existing.status === "completed")
+      await enqueueNext(env, h, existing.output);
     await ack(msg, log);
     return;
   }
 
   // Heartbeat that says task is being worked on, always keep heartbeat below `ackWaitMs` i.e. the lease.
-  const heartbeat = setInterval(() => msg.working(), Math.floor(env.ackWaitMs / 3));
+  const heartbeat = setInterval(
+    () => msg.working(),
+    Math.floor(env.ackWaitMs / 3),
+  );
 
-  const timeout = task.timeoutMs === undefined ? undefined : AbortSignal.timeout(task.timeoutMs);
-  const signal = timeout ? AbortSignal.any([env.stopSignal, timeout]) : env.stopSignal;
+  // Build task context
+  const timeout =
+    task.timeoutMs === undefined
+      ? undefined
+      : AbortSignal.timeout(task.timeoutMs);
+  const signal = timeout
+    ? AbortSignal.any([env.stopSignal, timeout])
+    : env.stopSignal;
   const ctx: TaskContext = {
     taskId: task.id,
     runId: h.runId,
@@ -53,17 +64,28 @@ export async function executeTask(env: Env, task: AnyTask, msg: JsMsg): Promise<
     signal,
     ...log,
   };
+
+  // Run task
   try {
     const { input } = msg.json<TaskMessage>();
     const parsed = await validateInput(task.id, task.input, input);
-    const output = timeout ? await withTimeout(task.run(parsed, ctx), timeout) : await task.run(parsed, ctx);
-    const { record, written } = await writeHistoryOnce(env.js, env.jsm, h.runId, h.step, {
-      status: "completed",
-      output: output ?? null,
-      attempt,
-      at: new Date().toISOString(),
-    });
-    if (!written) log.warn(`another attempt recorded "${record.status}" first, discarding this result`);
+    const output = timeout
+      ? await withTimeout(task.run(parsed, ctx), timeout)
+      : await task.run(parsed, ctx);
+    const { record, written } = await env.jetstream.writeHistoryOnce(
+      h.runId,
+      h.step,
+      {
+        status: "completed",
+        output: output ?? null,
+        attempt,
+        at: new Date().toISOString(),
+      },
+    );
+    if (!written)
+      log.warn(
+        `another attempt recorded "${record.status}" first, discarding this result`,
+      );
     if (record.status === "completed") await enqueueNext(env, h, record.output);
     await ack(msg, log);
   } catch (err) {
@@ -90,10 +112,15 @@ async function handleFailure(
     return;
   }
 
-  log.error(permanent ? "failed permanently:" : `failed on the last attempt (${attempt}):`, err);
+  log.error(
+    permanent
+      ? "failed permanently:"
+      : `failed on the last attempt (${attempt}):`,
+    err,
+  );
   let record: HistoryRecord;
   try {
-    ({ record } = await writeHistoryOnce(env.js, env.jsm, h.runId, h.step, {
+    ({ record } = await env.jetstream.writeHistoryOnce(h.runId, h.step, {
       status: "failed",
       error: toErrorInfo(err),
       attempt,
@@ -104,6 +131,8 @@ async function handleFailure(
     log.error("could not record the failure:", writeErr);
     return;
   }
+
+  // Another attempt can complete while this attempt handles its failure.
   if (record.status === "completed") {
     await enqueueNext(env, h, record.output);
     await ack(msg, log);
@@ -112,16 +141,24 @@ async function handleFailure(
   msg.term(record.error.message.slice(0, 200));
 }
 
-export async function executeWorkflow(env: Env, wf: AnyWorkflow, msg: JsMsg): Promise<void> {
+export async function executeWorkflow(
+  env: Env,
+  wf: AnyWorkflow,
+  msg: JsMsg,
+): Promise<void> {
   const h = parseHeaders(env, msg);
   if (!h) return;
   const log = prefixed(env.logger, `[workflow ${wf.id} ${h.runId}]`);
   const [first, ...rest] = wf.steps;
+
+  // Publish first task of the workflow
   try {
     const { input } = msg.json<TaskMessage>();
-    await env.js.publish(subjects.task(first!.id), encodeJson({ input }), {
-      msgID: msgIds.step(h.runId, 0),
-      headers: makeHeaders({ runId: h.runId, step: 0, workflowId: wf.id, next: rest.map((t) => t.id) }),
+    await env.jetstream.publishTask(first!.id, input, {
+      runId: h.runId,
+      step: 0,
+      workflowId: wf.id,
+      next: rest.map((t) => t.id),
     });
     log.info(`started, ${wf.steps.length} steps`);
     await ack(msg, log);
@@ -131,13 +168,20 @@ export async function executeWorkflow(env: Env, wf: AnyWorkflow, msg: JsMsg): Pr
   }
 }
 
-async function enqueueNext(env: Env, h: StepHeaders, output: unknown): Promise<void> {
+// TODO: triggering workflows from workflows?
+async function enqueueNext(
+  env: Env,
+  h: StepHeaders,
+  output: unknown,
+): Promise<void> {
   const [nextId, ...rest] = h.next;
   if (!nextId) return;
   const step = h.step + 1;
-  await env.js.publish(subjects.task(nextId), encodeJson({ input: output }), {
-    msgID: msgIds.step(h.runId, step),
-    headers: makeHeaders({ runId: h.runId, step, workflowId: h.workflowId, next: rest }),
+  await env.jetstream.publishTask(nextId, output, {
+    runId: h.runId,
+    step,
+    workflowId: h.workflowId,
+    next: rest,
   });
 }
 
@@ -164,7 +208,9 @@ function withTimeout<T>(work: T | Promise<T>, signal: AbortSignal): Promise<T> {
     const onAbort = () => reject(signal.reason);
     if (signal.aborted) return onAbort();
     signal.addEventListener("abort", onAbort, { once: true });
-    Promise.resolve(work).then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
+    Promise.resolve(work)
+      .then(resolve, reject)
+      .finally(() => signal.removeEventListener("abort", onAbort));
   });
 }
 

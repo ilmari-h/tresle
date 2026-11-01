@@ -1,26 +1,25 @@
 import {
   AckPolicy,
-  JetStreamApiCodes,
-  JetStreamApiError,
-  jetstream,
-  jetstreamManager,
   type Consumer,
-  type ConsumerConfig,
-  type JetStreamManager,
   type JsMsg,
 } from "@nats-io/jetstream";
-import { connect, nanos, type NatsConnection, type NodeConnectionOptions } from "@nats-io/transport-node";
+import {
+  connect,
+  nanos,
+  type NatsConnection,
+  type NodeConnectionOptions,
+} from "@nats-io/transport-node";
 import type { AnyTask, AnyWorkflow } from "@trestle/tasks";
 import {
   ADVISORIES_STREAM,
   consumerNames,
   REAPER_CONSUMER,
-  ensureStreams,
   subjects,
   TASKS_STREAM,
 } from "@trestle/tasks/internal";
 import { sleep, toDelayFn, type PullBackoff } from "./backoff.ts";
 import { executeTask, executeWorkflow, type Env } from "./execute.ts";
+import { WorkerJetStream } from "./jetstream.ts";
 import { consoleLogger, type Logger } from "./logger.ts";
 import { reap } from "./reaper.ts";
 
@@ -67,28 +66,49 @@ export class WorkerBuilder {
   }
 
   /** Registering an item again replaces its concurrency. */
-  register(items: readonly Registrable[], opts: RegisterOptions = {}): WorkerBuilder {
+  register(
+    items: readonly Registrable[],
+    opts: RegisterOptions = {},
+  ): WorkerBuilder {
     const { concurrency = DEFAULT_CONCURRENCY } = opts;
     if (!Number.isInteger(concurrency) || concurrency < 1) {
-      throw new Error(`concurrency must be an integer >= 1, got ${concurrency}`);
+      throw new Error(
+        `concurrency must be an integer >= 1, got ${concurrency}`,
+      );
     }
     const byKey = new Map<string, Registration>();
-    for (const reg of [...this.registrations, ...items.map((item) => ({ item, concurrency }))]) {
+    for (const reg of [
+      ...this.registrations,
+      ...items.map((item) => ({ item, concurrency })),
+    ]) {
       const key = `${reg.item.kind}:${reg.item.id}`;
       const prev = byKey.get(key);
-      if (prev && prev.item !== reg.item) throw new Error(`two different ${reg.item.kind}s use the id "${reg.item.id}"`);
+      if (prev && prev.item !== reg.item)
+        throw new Error(
+          `two different ${reg.item.kind}s use the id "${reg.item.id}"`,
+        );
       byKey.set(key, reg);
     }
     return new WorkerBuilder(this.config, [...byKey.values()]);
   }
 
   async start(): Promise<RunningWorker> {
-    if (this.registrations.length === 0) throw new Error("register at least one task or workflow before start()");
-    const { ackWaitMs = 30_000, logger = consoleLogger, pullBackoff, ...rest } = this.config;
+    if (this.registrations.length === 0)
+      throw new Error("register at least one task or workflow before start()");
+    const {
+      ackWaitMs = 30_000,
+      logger = consoleLogger,
+      pullBackoff,
+      ...rest
+    } = this.config;
     const pullDelay = toDelayFn(pullBackoff);
     const nc = await connect(rest);
     try {
-      return await run(nc, this.registrations, { ackWaitMs, logger, pullDelay });
+      return await run(nc, this.registrations, {
+        ackWaitMs,
+        logger,
+        pullDelay,
+      });
     } catch (err) {
       await nc.close();
       throw err;
@@ -107,23 +127,37 @@ async function run(
     pullDelay: (failures: number) => number;
   },
 ): Promise<RunningWorker> {
-  const jsm = await jetstreamManager(nc);
-  await ensureStreams(jsm);
-  const js = jetstream(nc);
+  const jetstream = await WorkerJetStream.create(nc);
+  await jetstream.ensureStreams();
   const stop = new AbortController();
-  const env: Env = { js, jsm, logger: opts.logger, ackWaitMs: opts.ackWaitMs, stopSignal: stop.signal };
+  const env: Env = {
+    jetstream,
+    logger: opts.logger,
+    ackWaitMs: opts.ackWaitMs,
+    stopSignal: stop.signal,
+  };
 
-  const consumers: { stream: string; name: string; handle: (m: JsMsg) => Promise<void>; loops: number }[] = [];
+  const consumers: {
+    stream: string;
+    name: string;
+    handle: (m: JsMsg) => Promise<void>;
+    loops: number;
+  }[] = [];
 
   // Setup reaper
   // Records failures after exchausted retries and deletes dead messages
-  await upsertConsumer(jsm, ADVISORIES_STREAM, {
+  await jetstream.upsertConsumer(ADVISORIES_STREAM, {
     durable_name: REAPER_CONSUMER,
     ack_policy: AckPolicy.Explicit,
     ack_wait: nanos(opts.ackWaitMs),
     max_deliver: REAPER_MAX_DELIVER,
   });
-  consumers.push({ stream: ADVISORIES_STREAM, name: REAPER_CONSUMER, handle: (m) => reap(env, m), loops: 1 });
+  consumers.push({
+    stream: ADVISORIES_STREAM,
+    name: REAPER_CONSUMER,
+    handle: (m) => reap(env, m),
+    loops: 1,
+  });
 
   // Setup worker to consume tasks
   for (const { item, concurrency } of registrations) {
@@ -131,15 +165,21 @@ async function run(
       item.kind === "task"
         ? {
             name: consumerNames.task(item.id),
-            cfg: { filter_subject: subjects.task(item.id), max_deliver: item.retry.maxAttempts },
+            cfg: {
+              filter_subject: subjects.task(item.id),
+              max_deliver: item.retry.maxAttempts,
+            },
             handle: (m: JsMsg) => executeTask(env, item, m),
           }
         : {
             name: consumerNames.workflow(item.id),
-            cfg: { filter_subject: subjects.workflow(item.id), max_deliver: WORKFLOW_MAX_DELIVER },
+            cfg: {
+              filter_subject: subjects.workflow(item.id),
+              max_deliver: WORKFLOW_MAX_DELIVER,
+            },
             handle: (m: JsMsg) => executeWorkflow(env, item, m),
           };
-    await upsertConsumer(jsm, TASKS_STREAM, {
+    await jetstream.upsertConsumer(TASKS_STREAM, {
       durable_name: name,
       ack_policy: AckPolicy.Explicit,
       ack_wait: nanos(opts.ackWaitMs),
@@ -150,10 +190,13 @@ async function run(
 
   const loops: Promise<void>[] = [];
   for (const c of consumers) {
-    const consumer = await js.consumers.get(c.stream, c.name);
-    for (let i = 0; i < c.loops; i++) loops.push(pullLoop(c.name, consumer, c.handle, opts.pullDelay, env));
+    const consumer = await jetstream.getConsumer(c.stream, c.name);
+    for (let i = 0; i < c.loops; i++)
+      loops.push(pullLoop(c.name, consumer, c.handle, opts.pullDelay, env));
   }
-  const summary = registrations.map(({ item, concurrency }) => `${item.kind}:${item.id} x${concurrency}`);
+  const summary = registrations.map(
+    ({ item, concurrency }) => `${item.kind}:${item.id} x${concurrency}`,
+  );
   opts.logger.info(`trestle worker started: ${summary.join(", ")}`);
 
   return {
@@ -182,7 +225,10 @@ async function pullLoop(
       if (env.stopSignal.aborted) return;
       failures++;
       const delay = pullDelay(failures);
-      env.logger.warn(`pull from ${name} failed (${failures} in a row), retrying in ${delay}ms:`, err);
+      env.logger.warn(
+        `pull from ${name} failed (${failures} in a row), retrying in ${delay}ms:`,
+        err,
+      );
       await sleep(delay, env.stopSignal);
       continue;
     }
@@ -195,21 +241,4 @@ async function pullLoop(
       env.logger.error(`handler for ${msg.subject} seq ${msg.seq} threw:`, err);
     }
   }
-}
-
-async function upsertConsumer(
-  jsm: JetStreamManager,
-  stream: string,
-  cfg: Partial<ConsumerConfig> & { durable_name: string },
-) {
-  try {
-    await jsm.consumers.info(stream, cfg.durable_name);
-  } catch (err) {
-    if (err instanceof JetStreamApiError && err.code === JetStreamApiCodes.ConsumerNotFound) {
-      await jsm.consumers.add(stream, cfg);
-      return;
-    }
-    throw err;
-  }
-  await jsm.consumers.update(stream, cfg.durable_name, cfg);
 }

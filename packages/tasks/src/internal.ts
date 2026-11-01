@@ -36,6 +36,7 @@ export const consumerNames = {
   workflow: (workflowId: string) => `workflow_${workflowId}`,
 };
 
+// TODO: What happens when steps change order? We should do migrations and probably versioned workflows.
 export const msgIds = {
   workflow: (runId: string) => `${runId}:workflow`,
   step: (runId: string, step: number) => `${runId}:${step}`,

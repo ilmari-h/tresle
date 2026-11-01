@@ -3,9 +3,9 @@ import type { TaskContext } from "./context.ts";
 import { InputValidationError } from "./errors.ts";
 
 export interface RetryPolicy {
-  /** Total attempts, the first one included. Default 5. */
+  /** Default 5. */
   maxAttempts?: number;
-  /** Default 1000. */
+  /** Starting delay between attempts 1000. */
   initialDelayMs?: number;
   /** Default 60000. */
   maxDelayMs?: number;
@@ -20,7 +20,7 @@ export interface TaskDefinition<Id extends string, S extends AnySchema, Out> {
   input: S;
   run: (input: StandardSchemaV1.InferOutput<S>, ctx: TaskContext) => Out | Promise<Out>;
   retry?: RetryPolicy;
-  /** Per attempt. A timeout aborts `ctx.signal` and counts as a retryable failure. Default: none. */
+  /** Per attempt deadline, counts as a retryable failure. Default: none. */
   timeoutMs?: number;
 }
 
