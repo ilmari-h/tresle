@@ -105,13 +105,13 @@ The consumers belong to tresle. The worker creates and updates them, and they us
 
 ## Examples
 
-Run the five-level AI briefing agent:
+Run the long-running example:
 
 ```sh
-docker compose up -d && bun run --cwd examples/agent demo
+docker compose up -d && bun run --cwd examples/long-running run
 ```
 
-The agent plans research, gathers simulated evidence, writes a briefing, reviews it, revises it, and publishes it. Each role prints a `🤖 <role>` message.
+The `ideate` workflow searches the web, runs the `scrape-sources` child workflow, ranks the sources, and composes an idea. Then it runs the `render-pipeline` child workflow. The render step takes 40 seconds. The script prints a link to the run in the admin app.
 
 The small arithmetic example uses separate worker and trigger processes:
 

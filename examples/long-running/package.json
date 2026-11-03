@@ -1,0 +1,13 @@
+{
+  "name": "@tresle/example-long-running",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "run": "NODE_ENV=development bun run run.ts"
+  },
+  "dependencies": {
+    "@tresle/tasks": "workspace:*",
+    "@tresle/worker": "workspace:*",
+    "zod": "^4.0.0"
+  }
+}

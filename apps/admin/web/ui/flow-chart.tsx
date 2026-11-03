@@ -11,7 +11,7 @@ import {
   type NodeProps,
 } from "@xyflow/react";
 import type { RunDetail, RunStatus, TaskView } from "../../src/types.ts";
-import { Status, duration } from "./status.tsx";
+import { CheckIcon, Elapsed, Status, TaskBar, duration } from "./status.tsx";
 
 export function FlowChart({
   run,
@@ -52,23 +52,42 @@ function TaskNode({ data }: NodeProps) {
   const task = data.task as TaskView;
   return (
     <div className="w-[180px] rounded-md border border-[#343434] bg-[#1b1b1b] px-3 py-2 shadow-lg">
-      <Handle
-        type="target"
-        position={Position.Left}
-        className="!h-1.5 !w-1.5 !border-0 !bg-[#7aa2f7]"
-      />
+      {data.hasIncoming === true && (
+        <Handle
+          type="target"
+          position={Position.Left}
+          className="!h-1.5 !w-1.5 !border-0 !bg-[#7aa2f7]"
+        />
+      )}
       <div className="truncate text-xs font-semibold">{task.taskId}</div>
-      <div className="mt-2 flex items-center justify-between">
-        <Status value={task.status} />
-        <span className="mono text-[10px] text-[var(--muted)]">
-          {duration(task.startedAt, task.finishedAt)}
-        </span>
-      </div>
-      <Handle
-        type="source"
-        position={Position.Right}
-        className="!h-1.5 !w-1.5 !border-0 !bg-[#7aa2f7]"
-      />
+      {task.status === "running" ? (
+        <div className="mt-2 flex items-center gap-2">
+          <TaskBar done={false} />
+          <Elapsed start={task.startedAt} />
+        </div>
+      ) : task.status === "completed" ? (
+        <div className="mt-2 flex items-center gap-2">
+          <TaskBar done />
+          <CheckIcon />
+          <span className="mono text-[10px] text-[var(--muted)]">
+            {duration(task.startedAt, task.finishedAt)}
+          </span>
+        </div>
+      ) : (
+        <div className="mt-2 flex items-center justify-between">
+          <Status value={task.status} />
+          <span className="mono text-[10px] text-[var(--muted)]">
+            {duration(task.startedAt, task.finishedAt)}
+          </span>
+        </div>
+      )}
+      {data.hasOutgoing === true && (
+        <Handle
+          type="source"
+          position={Position.Right}
+          className="!h-1.5 !w-1.5 !border-0 !bg-[#7aa2f7]"
+        />
+      )}
     </div>
   );
 }
@@ -79,7 +98,7 @@ function WorkflowNode({ data }: NodeProps) {
         <span className="truncate text-xs font-semibold text-[var(--text)]">
           {String(data.label)}
         </span>
-        <Status value={data.status as RunStatus} />
+        <Status value={data.status as RunStatus} checkWhenCompleted />
       </div>
     </div>
   );
@@ -110,6 +129,9 @@ function layout(run: RunDetail): { nodes: Node[]; edges: Edge[] } {
     return firstA - firstB || a[1].path.length - b[1].path.length;
   });
 
+  // Nodes that are the source of an edge. A dot shows only where an edge connects.
+  const parentIds = new Set(run.tasks.map((task) => task.parentNodeId));
+
   const nodes: Node[] = [];
   ordered.forEach(([key, lane], row) => {
     const steps = lane.tasks.map(stepOf);
@@ -135,7 +157,11 @@ function layout(run: RunDetail): { nodes: Node[]; edges: Edge[] } {
         parentId: groupId,
         extent: "parent",
         position: { x: (stepOf(task) - firstStep) * 220 + 20, y: 48 },
-        data: { task },
+        data: {
+          task,
+          hasIncoming: task.parentNodeId !== undefined,
+          hasOutgoing: parentIds.has(task.nodeId),
+        },
       });
     });
   });

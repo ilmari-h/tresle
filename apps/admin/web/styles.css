@@ -42,3 +42,31 @@ a {
   stroke: #5d6c8d;
   stroke-width: 1.5;
 }
+
+.running-bar {
+  background-color: #39ff14;
+  background-image: linear-gradient(
+    45deg,
+    #1fb80a 25%,
+    transparent 25%,
+    transparent 50%,
+    #1fb80a 50%,
+    #1fb80a 75%,
+    transparent 75%,
+    transparent
+  );
+  background-size: 8px 8px;
+  animation: running-bar-stripes 0.5s linear infinite;
+}
+.task-bar-done {
+  background-color: #1fb80a;
+}
+/* One period of the stripe pattern, so the loop has no jump. */
+@keyframes running-bar-stripes {
+  from {
+    background-position: 0 0;
+  }
+  to {
+    background-position: 8px 0;
+  }
+}
