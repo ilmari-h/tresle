@@ -9,7 +9,10 @@ interface Response {
 
 export class Heartbeats {
   private readonly worker: Worker;
-  private readonly waits = new Map<string, { resolve: () => void; reject: (error: Error) => void }>();
+  private readonly waits = new Map<
+    string,
+    { resolve: () => void; reject: (error: Error) => void }
+  >();
   private nextId = 1;
 
   private constructor(worker: Worker) {
@@ -36,9 +39,15 @@ export class Heartbeats {
 
   static async create(options: NodeConnectionOptions, ackWaitMs: number): Promise<Heartbeats> {
     structuredClone(options);
-    const heartbeats = new Heartbeats(new Worker(new URL("./heartbeat-worker.ts", import.meta.url).href));
+    const heartbeats = new Heartbeats(
+      new Worker(new URL("./heartbeat-worker.ts", import.meta.url).href),
+    );
     const ready = heartbeats.wait("ready");
-    heartbeats.worker.postMessage({ type: "init", options, intervalMs: Math.max(1, Math.floor(ackWaitMs / 3)) });
+    heartbeats.worker.postMessage({
+      type: "init",
+      options,
+      intervalMs: Math.max(1, Math.floor(ackWaitMs / 3)),
+    });
     await ready;
     return heartbeats;
   }

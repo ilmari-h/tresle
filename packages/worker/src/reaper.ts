@@ -22,9 +22,7 @@ export async function reap(env: Env, msg: JsMsg): Promise<void> {
     const stored = await env.jetstream.getTaskMessage(advisory.stream_seq);
     if (stored) {
       const h = readHeaders(stored.header);
-      const key = advisory.consumer.startsWith(consumerNames.workflow(""))
-        ? "workflow"
-        : h.step;
+      const key = advisory.consumer.startsWith(consumerNames.workflow("")) ? "workflow" : h.step;
       const { written } = await env.jetstream.writeHistoryOnce(h.runId, key, {
         status: "failed",
         error: {

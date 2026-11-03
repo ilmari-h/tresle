@@ -15,19 +15,14 @@ export function RunsList() {
           const byId = new Map(previous.runs.map((run) => [run.runId, run]));
           for (const run of fresh.runs) byId.set(run.runId, run);
           return {
-            runs: [...byId.values()].sort((a, b) =>
-              b.startedAt.localeCompare(a.startedAt),
-            ),
-            nextCursor:
-              previous.runs.length > 100
-                ? previous.nextCursor
-                : fresh.nextCursor,
+            runs: [...byId.values()].sort((a, b) => b.startedAt.localeCompare(a.startedAt)),
+            nextCursor: previous.runs.length > 100 ? previous.nextCursor : fresh.nextCursor,
           };
         });
       }
     }
     void refresh();
-    const poll = setInterval(refresh, 2000);
+    const poll = setInterval(() => void refresh(), 2000);
     const clock = setInterval(() => tick((x) => x + 1), 1000);
     return () => {
       clearInterval(poll);
@@ -38,18 +33,15 @@ export function RunsList() {
     if (!data.nextCursor || loading) return;
     setLoading(true);
     try {
-      const r = await fetch(
-        `/api/runs?limit=100&cursor=${encodeURIComponent(data.nextCursor)}`,
-        { cache: "no-store" },
-      );
+      const r = await fetch(`/api/runs?limit=100&cursor=${encodeURIComponent(data.nextCursor)}`, {
+        cache: "no-store",
+      });
       if (r.ok) {
         const next: RunListResponse = await r.json();
         setData((previous) => ({
           runs: [
             ...previous.runs,
-            ...next.runs.filter(
-              (run) => !previous.runs.some((old) => old.runId === run.runId),
-            ),
+            ...next.runs.filter((run) => !previous.runs.some((old) => old.runId === run.runId)),
           ],
           nextCursor: next.nextCursor,
         }));
@@ -67,9 +59,7 @@ export function RunsList() {
           </div>
           <h1 className="mt-1 text-xl font-semibold">Workflow invocations</h1>
         </div>
-        <div className="text-xs text-[var(--muted)]">
-          Polling every 2 seconds
-        </div>
+        <div className="text-xs text-[var(--muted)]">Polling every 2 seconds</div>
       </header>
       <div className="overflow-hidden rounded-lg border border-[var(--line)] bg-[var(--panel)]">
         <div className="grid grid-cols-[1fr_150px_120px_110px_90px] gap-3 border-b border-[var(--line)] px-4 py-2 text-[11px] uppercase tracking-wider text-[var(--muted)]">
@@ -91,13 +81,9 @@ export function RunsList() {
               className="grid grid-cols-[1fr_150px_120px_110px_90px] gap-3 border-b border-[var(--line)] px-4 py-3 text-sm transition hover:bg-white/[.025] last:border-0"
             >
               <strong className="truncate font-medium">{run.workflowId}</strong>
-              <span className="mono truncate text-xs text-[var(--muted)]">
-                {run.runId}
-              </span>
+              <span className="mono truncate text-xs text-[var(--muted)]">{run.runId}</span>
               <Status value={run.status} />
-              <span className="mono text-xs">
-                {duration(run.startedAt, run.finishedAt)}
-              </span>
+              <span className="mono text-xs">{duration(run.startedAt, run.finishedAt)}</span>
               <span className="text-xs text-[var(--muted)]">
                 {run.completed}/{run.total}
               </span>
@@ -107,7 +93,7 @@ export function RunsList() {
       </div>
       {data.nextCursor && (
         <button
-          onClick={loadMore}
+          onClick={() => void loadMore()}
           disabled={loading}
           className="mt-4 rounded border border-[var(--line)] px-3 py-2 text-xs text-[var(--muted)] hover:text-[var(--text)] disabled:opacity-50"
         >

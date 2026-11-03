@@ -20,7 +20,11 @@ export const receiveTelemetry = task({
   run: async (input, ctx) => {
     ctx.info(`📡 <telemetry> Receiving ${input.frameCount} frames from ${input.observatory}.`);
     await wait(2_400, ctx.signal);
-    return { ...input, packetId: `pkt-${ctx.runId.slice(-8)}`, receivedAt: new Date().toISOString() };
+    return {
+      ...input,
+      packetId: `pkt-${ctx.runId.slice(-8)}`,
+      receivedAt: new Date().toISOString(),
+    };
   },
 });
 
@@ -76,7 +80,9 @@ export const crossMatchCatalogs = task({
   input: processed,
   timeoutMs: 5_000,
   run: async (input, ctx) => {
-    ctx.info(`🤖 <catalog-agent> Cross-matching ${input.candidates.length} candidates with sky surveys.`);
+    ctx.info(
+      `🤖 <catalog-agent> Cross-matching ${input.candidates.length} candidates with sky surveys.`,
+    );
     await wait(3_000, ctx.signal);
     return { ...input, knownObjects: ["T-02: variable star V404"], novelCandidate: "T-01" };
   },
@@ -100,7 +106,9 @@ export const classifyEvent = task({
 });
 
 const classified = matched.extend({
-  classification: z.string(), probability: z.number(), rationale: z.array(z.string()),
+  classification: z.string(),
+  probability: z.number(),
+  rationale: z.array(z.string()),
 });
 const option = z.object({ telescope: z.string(), window: z.string(), score: z.number() });
 export const simulateFollowUp = task({
@@ -126,21 +134,32 @@ export const authorizeResponse = task({
   input: simulated,
   timeoutMs: 5_000,
   run: async (input, ctx) => {
-    ctx.info(`🚨 <duty-agent> Reviewing ${input.options.length} plans under ${input.urgency} policy.`);
+    ctx.info(
+      `🚨 <duty-agent> Reviewing ${input.options.length} plans under ${input.urgency} policy.`,
+    );
     await wait(2_500, ctx.signal);
-    return { ...input, authorized: true, selected: input.options[0]!, approval: "AUTO-POLICY-KILONOVA-7" };
+    return {
+      ...input,
+      authorized: true,
+      selected: input.options[0]!,
+      approval: "AUTO-POLICY-KILONOVA-7",
+    };
   },
 });
 
 const authorized = simulated.extend({
-  authorized: z.boolean(), selected: option, approval: z.string(),
+  authorized: z.boolean(),
+  selected: option,
+  approval: z.string(),
 });
 export const scheduleObservatory = task({
   id: "space-schedule-observatory",
   input: authorized,
   timeoutMs: 5_000,
   run: async (input, ctx) => {
-    ctx.info(`🛰️ <observatory-control> Scheduling ${input.selected.telescope} at ${input.selected.window}.`);
+    ctx.info(
+      `🛰️ <observatory-control> Scheduling ${input.selected.telescope} at ${input.selected.window}.`,
+    );
     await wait(2_800, ctx.signal);
     return { ...input, commandId: `cmd-${ctx.runId.slice(-6)}`, slewAccepted: true };
   },
@@ -153,9 +172,15 @@ export const broadcastAlert = task({
   run: async (input, ctx) => {
     ctx.info("🌍 <alert-network> Publishing a machine-readable transient notice.");
     await wait(1_800, ctx.signal);
-    console.log(`\n🌌 INCIDENT REPORT\n  Target: ${input.target}\n  Finding: ${input.classification} (${Math.round(input.probability * 100)}%)\n  Follow-up: ${input.selected.telescope} ${input.selected.window}\n  Artifact: ${input.artifact}\n`);
+    console.log(
+      `\n🌌 INCIDENT REPORT\n  Target: ${input.target}\n  Finding: ${input.classification} (${Math.round(input.probability * 100)}%)\n  Follow-up: ${input.selected.telescope} ${input.selected.window}\n  Artifact: ${input.artifact}\n`,
+    );
     ctx.info(`✅ <orchestrator> Response complete: ${input.commandId}`);
-    return { incident: input.packetId, command: input.commandId, status: "follow-up scheduled" as const };
+    return {
+      incident: input.packetId,
+      command: input.commandId,
+      status: "follow-up scheduled" as const,
+    };
   },
 });
 
@@ -181,6 +206,14 @@ export const briefingAgent = workflow({
 });
 
 export const agentTasks = [
-  receiveTelemetry, verifyPacket, allocateGpu, processFrames, crossMatchCatalogs,
-  classifyEvent, simulateFollowUp, authorizeResponse, scheduleObservatory, broadcastAlert,
+  receiveTelemetry,
+  verifyPacket,
+  allocateGpu,
+  processFrames,
+  crossMatchCatalogs,
+  classifyEvent,
+  simulateFollowUp,
+  authorizeResponse,
+  scheduleObservatory,
+  broadcastAlert,
 ] as const;

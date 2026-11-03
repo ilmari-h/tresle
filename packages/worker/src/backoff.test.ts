@@ -3,7 +3,9 @@ import { sleep, toDelayFn } from "./backoff.ts";
 
 test("default backoff doubles from 500ms and caps at 30s", () => {
   const delay = toDelayFn();
-  expect([1, 2, 3, 4, 7, 8, 20].map(delay)).toEqual([500, 1000, 2000, 4000, 30_000, 30_000, 30_000]);
+  expect([1, 2, 3, 4, 7, 8, 20].map(delay)).toEqual([
+    500, 1000, 2000, 4000, 30_000, 30_000, 30_000,
+  ]);
 });
 
 test("exponential options", () => {

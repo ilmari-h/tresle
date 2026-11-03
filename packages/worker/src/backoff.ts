@@ -16,7 +16,8 @@ export type PullBackoff = ExponentialBackoff | readonly number[] | ((failures: n
 export function toDelayFn(backoff: PullBackoff = {}): (failures: number) => number {
   if (typeof backoff === "function") return backoff;
   if (isSchedule(backoff)) {
-    if (backoff.length === 0) throw new Error("pullBackoff: the schedule must have at least one entry");
+    if (backoff.length === 0)
+      throw new Error("pullBackoff: the schedule must have at least one entry");
     if (backoff.some((ms) => !Number.isFinite(ms) || ms < 0)) {
       throw new Error("pullBackoff: each schedule entry must be a finite number >= 0");
     }

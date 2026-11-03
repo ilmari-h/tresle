@@ -65,26 +65,36 @@ test("tasks, chains, and workflows compose with workflows", () => {
     "types-make-sum-input",
     "types-sum",
   ]);
-  expect(sumWorkflow.then(logResult).steps.map((step) => step.id)).toEqual(["types-sum", "types-log"]);
-  expect(makeSumInput.then(sumWorkflow).then(logResult).steps.map((step) => step.id)).toEqual([
-    "types-make-sum-input",
+  expect(sumWorkflow.then(logResult).steps.map((step) => step.id)).toEqual([
     "types-sum",
     "types-log",
   ]);
-  expect(makeSumInput.then(sum).then(logWorkflow).steps.map((step) => step.id)).toEqual([
-    "types-make-sum-input",
+  expect(
+    makeSumInput
+      .then(sumWorkflow)
+      .then(logResult)
+      .steps.map((step) => step.id),
+  ).toEqual(["types-make-sum-input", "types-sum", "types-log"]);
+  expect(
+    makeSumInput
+      .then(sum)
+      .then(logWorkflow)
+      .steps.map((step) => step.id),
+  ).toEqual(["types-make-sum-input", "types-sum", "types-log"]);
+  expect(sumWorkflow.then(logWorkflow).steps.map((step) => step.id)).toEqual([
     "types-sum",
     "types-log",
   ]);
-  expect(sumWorkflow.then(logWorkflow).steps.map((step) => step.id)).toEqual(["types-sum", "types-log"]);
-  expect(workflow({ id: "types-wrapped-workflow", run: sumWorkflow }).steps.map((step) => step.id)).toEqual([
-    "types-sum",
-  ]);
+  expect(
+    workflow({ id: "types-wrapped-workflow", run: sumWorkflow }).steps.map((step) => step.id),
+  ).toEqual(["types-sum"]);
   const parentWorkflow = workflow({
     id: "types-parent-workflow",
     run: sumWorkflow.then(logWorkflow),
   });
-  expect(parentWorkflow.tasks.map(({ task, workflowPath }) => ({ taskId: task.id, workflowPath }))).toEqual([
+  expect(
+    parentWorkflow.tasks.map(({ task, workflowPath }) => ({ taskId: task.id, workflowPath })),
+  ).toEqual([
     { taskId: sum.id, workflowPath: [parentWorkflow.id, sumWorkflow.id] },
     { taskId: logResult.id, workflowPath: [parentWorkflow.id, logWorkflow.id] },
   ]);

@@ -29,20 +29,14 @@ export class WorkerJetStream {
   ) {}
 
   static async create(connection: NatsConnection): Promise<WorkerJetStream> {
-    return new WorkerJetStream(
-      jetstream(connection),
-      await jetstreamManager(connection),
-    );
+    return new WorkerJetStream(jetstream(connection), await jetstreamManager(connection));
   }
 
   ensureStreams(): Promise<void> {
     return ensureStreams(this.manager);
   }
 
-  readHistory(
-    runId: string,
-    key: HistoryKey,
-  ): Promise<HistoryRecord | undefined> {
+  readHistory(runId: string, key: HistoryKey): Promise<HistoryRecord | undefined> {
     return readHistory(this.manager, runId, key);
   }
 
@@ -54,30 +48,18 @@ export class WorkerJetStream {
     return appendExecutionEvent(this.client, event);
   }
 
-  async publishTask(
-    taskId: string,
-    input: unknown,
-    headers: StepHeaders,
-  ): Promise<void> {
+  async publishTask(taskId: string, input: unknown, headers: StepHeaders): Promise<void> {
     await this.client.publish(subjects.task(taskId), encodeJson({ input }), {
       msgID: msgIds.step(headers.runId, headers.step),
       headers: makeHeaders(headers),
     });
   }
 
-  async publishWorkflow(
-    workflowId: string,
-    input: unknown,
-    headers: StepHeaders,
-  ): Promise<void> {
-    await this.client.publish(
-      subjects.workflow(workflowId),
-      encodeJson({ input }),
-      {
-        msgID: msgIds.workflow(headers.runId),
-        headers: makeHeaders(headers),
-      },
-    );
+  async publishWorkflow(workflowId: string, input: unknown, headers: StepHeaders): Promise<void> {
+    await this.client.publish(subjects.workflow(workflowId), encodeJson({ input }), {
+      msgID: msgIds.workflow(headers.runId),
+      headers: makeHeaders(headers),
+    });
   }
 
   getTaskMessage(sequence: number) {
@@ -99,10 +81,7 @@ export class WorkerJetStream {
     try {
       await this.manager.consumers.info(stream, config.durable_name);
     } catch (err) {
-      if (
-        err instanceof JetStreamApiError &&
-        err.code === JetStreamApiCodes.ConsumerNotFound
-      ) {
+      if (err instanceof JetStreamApiError && err.code === JetStreamApiCodes.ConsumerNotFound) {
         await this.manager.consumers.add(stream, config);
         return;
       }

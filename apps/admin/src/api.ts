@@ -1,16 +1,36 @@
 import { Hono } from "hono";
-import { history } from "./history.ts";
+import type { Cache } from "./cache.ts";
+import type { JetStream } from "./nats.ts";
+import { getRun } from "./run-detail.ts";
+import { pageOf } from "./run-list.ts";
+import type { RunSummary } from "./types.ts";
 
-export const api = new Hono().basePath("/api");
+const MAX_PAGE_SIZE = 100;
 
-api.get("/runs", async (c) => {
-  const limit = Math.min(Number(c.req.query("limit")) || 100, 100);
-  return c.json(await history.list(limit, c.req.query("cursor")));
-});
+export interface ApiDeps {
+  js: JetStream;
+  /** All workflow runs, newest first. */
+  runList: Cache<RunSummary[]>;
+}
 
-api.get("/runs/:runId", async (c) => {
-  const run = await history.get(c.req.param("runId"));
-  return run ? c.json(run) : c.json({ error: "Run not found" }, 404);
-});
+/**
+ * Creates the HTTP API under `/api`.
+ * `GET /api/runs` serves pages from the cached run list.
+ * `GET /api/runs/:runId` reads that one run from JetStream on each request.
+ */
+export function createApi({ js, runList }: ApiDeps): Hono {
+  const api = new Hono().basePath("/api");
 
-api.onError((error, c) => c.json({ error: error.message }, 503));
+  api.get("/runs", async (c) => {
+    const limit = Math.min(Number(c.req.query("limit")) || MAX_PAGE_SIZE, MAX_PAGE_SIZE);
+    return c.json(pageOf(await runList.get(), limit, c.req.query("cursor")));
+  });
+
+  api.get("/runs/:runId", async (c) => {
+    const run = await getRun(js, c.req.param("runId"));
+    return run ? c.json(run) : c.json({ error: "Run not found" }, 404);
+  });
+
+  api.onError((error, c) => c.json({ error: error.message }, 503));
+  return api;
+}

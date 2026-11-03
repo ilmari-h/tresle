@@ -1,10 +1,44 @@
 @import "tailwindcss";
 @import "@xyflow/react/dist/style.css";
-:root { color-scheme: dark; --font-sans:"Geist"; --font-mono:"Geist Mono"; --bg:#111111; --panel:#171717; --line:#2a2a2a; --text:#e8e8e3; --muted:#929292; --blue:#7aa2f7; }
-* { box-sizing: border-box; }
-html, body { margin:0; min-height:100%; background:var(--bg); color:var(--text); font-family:var(--font-sans),sans-serif; }
-button, a { -webkit-tap-highlight-color: transparent; }
-.mono { font-family:var(--font-mono),monospace; }
-.react-flow__controls { border:1px solid var(--line)!important; box-shadow:none!important; }
-.react-flow__controls button { background:#191919!important; border-color:var(--line)!important; fill:var(--text)!important; }
-.react-flow__edge-path { stroke:#5d6c8d; stroke-width:1.5; }
+:root {
+  color-scheme: dark;
+  --font-sans: "Geist";
+  --font-mono: "Geist Mono";
+  --bg: #111111;
+  --panel: #171717;
+  --line: #2a2a2a;
+  --text: #e8e8e3;
+  --muted: #929292;
+  --blue: #7aa2f7;
+}
+* {
+  box-sizing: border-box;
+}
+html,
+body {
+  margin: 0;
+  min-height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans), sans-serif;
+}
+button,
+a {
+  -webkit-tap-highlight-color: transparent;
+}
+.mono {
+  font-family: var(--font-mono), monospace;
+}
+.react-flow__controls {
+  border: 1px solid var(--line) !important;
+  box-shadow: none !important;
+}
+.react-flow__controls button {
+  background: #191919 !important;
+  border-color: var(--line) !important;
+  fill: var(--text) !important;
+}
+.react-flow__edge-path {
+  stroke: #5d6c8d;
+  stroke-width: 1.5;
+}

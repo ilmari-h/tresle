@@ -2,7 +2,12 @@ import { NonRetryableError, task, workflow } from "@tresle/tasks";
 import type { Logger } from "@tresle/worker";
 import { z } from "zod";
 
-export const newStats = (): Stats => ({ executions: new Map(), startedBy: new Map(), inFlight: new Map(), maxInFlight: new Map() });
+export const newStats = (): Stats => ({
+  executions: new Map(),
+  startedBy: new Map(),
+  inFlight: new Map(),
+  maxInFlight: new Map(),
+});
 
 /** Deterministic 0..99 from a string, so a failed run can be replayed. */
 export function roll(s: string): number {
@@ -75,7 +80,8 @@ export function makeTasks(
       track(`${prefix}-double`, ctx.runId, async () => {
         await Bun.sleep(roll(ctx.runId + "double") % 80);
         if (roll(ctx.runId + "poison") < 10) throw new NonRetryableError("poison");
-        if (ctx.attempt <= 2 && roll(ctx.runId + "flaky-double") < 20) throw new Error("flaky double");
+        if (ctx.attempt <= 2 && roll(ctx.runId + "flaky-double") < 20)
+          throw new Error("flaky double");
         return { doubled: input.sum * 2 };
       }),
   });
@@ -96,8 +102,14 @@ export function makeTasks(
       ? workflow({ id: `${prefix}-wf`, run: add.then(double).then(finish) })
       : (() => {
           const addWorkflow = workflow({ id: `${prefix}-nested-add`, run: add });
-          const mathWorkflow = workflow({ id: `${prefix}-nested-math`, run: addWorkflow.then(double) });
-          const wrappedMathWorkflow = workflow({ id: `${prefix}-nested-wrapped-math`, run: mathWorkflow });
+          const mathWorkflow = workflow({
+            id: `${prefix}-nested-math`,
+            run: addWorkflow.then(double),
+          });
+          const wrappedMathWorkflow = workflow({
+            id: `${prefix}-nested-wrapped-math`,
+            run: mathWorkflow,
+          });
           const finishWorkflow = workflow({ id: `${prefix}-nested-finish`, run: finish });
           const pipelineWorkflow = workflow({
             id: `${prefix}-nested-pipeline`,

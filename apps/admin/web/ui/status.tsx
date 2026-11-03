@@ -1,6 +1,5 @@
 import type { RunStatus, TaskStatus } from "../../src/types.ts";
 const colors: Record<RunStatus | TaskStatus, string> = {
-  waiting: "#777",
   running: "#7aa2f7",
   retrying: "#e8b86d",
   completed: "#75c991",
@@ -9,10 +8,7 @@ const colors: Record<RunStatus | TaskStatus, string> = {
 export function Status({ value }: { value: RunStatus | TaskStatus }) {
   return (
     <span className="inline-flex items-center gap-1.5 text-xs capitalize text-[var(--muted)]">
-      <i
-        className="h-1.5 w-1.5 rounded-full"
-        style={{ background: colors[value] }}
-      />
+      <i className="h-1.5 w-1.5 rounded-full" style={{ background: colors[value] }} />
       {value}
     </span>
   );

@@ -74,9 +74,11 @@ function TaskNode({ data }: NodeProps) {
 }
 function WorkflowNode({ data }: NodeProps) {
   return (
-    <div className="h-full w-full rounded-lg border border-[#2d3444] bg-[#14171d]/80">
-      <div className="absolute left-3 top-2 flex items-center gap-2 text-[10px] font-medium uppercase tracking-[.16em] text-[#7aa2f7]">
-        <span>{String(data.label)}</span>
+    <div className="h-full w-full overflow-hidden rounded-lg border border-dashed border-[#3a3a3a]">
+      <div className="flex h-8 items-center justify-between gap-3 border-b border-[#2e2e2e] bg-[#161616] px-3">
+        <span className="truncate text-xs font-semibold text-[var(--text)]">
+          {String(data.label)}
+        </span>
         <Status value={data.status as RunStatus} />
       </div>
     </div>
@@ -91,16 +93,13 @@ const nodeTypes = {
 function layout(run: RunDetail): { nodes: Node[]; edges: Edge[] } {
   const lanes = new Map<string, { path: string[]; tasks: TaskView[] }>();
   for (const task of run.tasks) {
-    const path = task.workflowPath.length
-      ? task.workflowPath
-      : [run.workflowId];
+    const path = task.workflowPath.length ? task.workflowPath : [run.workflowId];
     const key = path.join("/");
     const lane = lanes.get(key) ?? { path, tasks: [] };
     lane.tasks.push(task);
     lanes.set(key, lane);
   }
-  if (!lanes.size)
-    lanes.set(run.workflowId, { path: [run.workflowId], tasks: [] });
+  if (!lanes.size) lanes.set(run.workflowId, { path: [run.workflowId], tasks: [] });
 
   const workflowStatus = new Map(
     run.workflows.map((workflow) => [workflow.path.join("/"), workflow.status]),

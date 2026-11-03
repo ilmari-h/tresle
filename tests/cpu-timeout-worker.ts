@@ -14,5 +14,8 @@ const cpuTask = task({
   },
 });
 
-await worker.withConfig({ servers, ackWaitMs: 500 }).register([cpuTask], { concurrency: 1 }).start();
+await worker
+  .withConfig({ servers, ackWaitMs: 500 })
+  .register([cpuTask], { concurrency: 1 })
+  .start();
 console.log("CPU-READY");

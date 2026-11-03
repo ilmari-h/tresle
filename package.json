@@ -11,15 +11,25 @@
     "typecheck": "tsc -p .",
     "test": "bun test",
     "admin:dev": "bun run --cwd apps/admin dev",
-    "admin:start": "bun run --cwd apps/admin start"
+    "admin:start": "bun run --cwd apps/admin start",
+    "lint": "eslint . && prettier --check .",
+    "lint:fix": "eslint --fix . && prettier --write .",
+    "format": "prettier --write ."
   },
   "devDependencies": {
-    "@types/bun": "^1.3.0",
-    "typescript": "^5.9.0",
-    "zod": "^4",
+    "@eslint/js": "^9",
+    "@nats-io/jetstream": "^3.4.0",
+    "@nats-io/transport-node": "^3.4.0",
     "@tresle/tasks": "workspace:*",
     "@tresle/worker": "workspace:*",
-    "@nats-io/jetstream": "^3.4.0",
-    "@nats-io/transport-node": "^3.4.0"
+    "@types/bun": "^1.3.0",
+    "eslint": "^9",
+    "eslint-config-prettier": "^10",
+    "eslint-plugin-react-hooks": "^5",
+    "globals": "^16",
+    "prettier": "^3",
+    "typescript": "^5.9.0",
+    "typescript-eslint": "^8",
+    "zod": "^4"
   }
 }

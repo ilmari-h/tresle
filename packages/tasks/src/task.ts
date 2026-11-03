@@ -55,7 +55,9 @@ export type ComposableOutput<T extends Composable> = T extends AnyTask
     ? WorkflowOutput<T>
     : never;
 
-export type CompositionCheck<Out, N extends Composable> = [Awaited<Out>] extends [ComposableInput<N>]
+export type CompositionCheck<Out, N extends Composable> = [Awaited<Out>] extends [
+  ComposableInput<N>,
+]
   ? unknown
   : {
       "~error": "the output of the previous step does not match the input of the next task or workflow";
@@ -79,7 +81,9 @@ const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
 
 export function assertValidId(kind: string, id: string): void {
   if (!ID_PATTERN.test(id)) {
-    throw new Error(`invalid ${kind} id "${id}": use only letters, digits, "_" and "-", and start with a letter or digit`);
+    throw new Error(
+      `invalid ${kind} id "${id}": use only letters, digits, "_" and "-", and start with a letter or digit`,
+    );
   }
 }
 
@@ -95,7 +99,8 @@ export function task<const Id extends string, S extends AnySchema, Out>(
 ): Task<Id, S, Out> {
   assertValidId("task", def.id);
   const retry = { ...DEFAULT_RETRY, ...def.retry };
-  if (retry.maxAttempts < 1) throw new Error(`task "${def.id}": retry.maxAttempts must be at least 1`);
+  if (retry.maxAttempts < 1)
+    throw new Error(`task "${def.id}": retry.maxAttempts must be at least 1`);
   const self: Task<Id, S, Out> = {
     kind: "task",
     id: def.id,

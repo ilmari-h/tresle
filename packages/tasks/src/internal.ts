@@ -86,16 +86,24 @@ export function streamModeFromEnv(): StreamMode {
   return env === "development" || env === "test" ? "create" : "require";
 }
 
-export async function ensureStreams(jsm: JetStreamManager, mode: StreamMode = streamModeFromEnv()): Promise<void> {
+export async function ensureStreams(
+  jsm: JetStreamManager,
+  mode: StreamMode = streamModeFromEnv(),
+): Promise<void> {
   for (const cfg of DEFAULT_STREAMS) await ensureStream(jsm, cfg, mode);
 }
 
-async function ensureStream(jsm: JetStreamManager, cfg: StreamConfig, mode: StreamMode): Promise<void> {
+async function ensureStream(
+  jsm: JetStreamManager,
+  cfg: StreamConfig,
+  mode: StreamMode,
+): Promise<void> {
   let existing: StreamConfig;
   try {
     existing = (await jsm.streams.info(cfg.name)).config;
   } catch (err) {
-    if (!(err instanceof JetStreamApiError && err.code === JetStreamApiCodes.StreamNotFound)) throw err;
+    if (!(err instanceof JetStreamApiError && err.code === JetStreamApiCodes.StreamNotFound))
+      throw err;
     if (mode === "require") {
       throw new Error(
         `stream ${cfg.name} does not exist. Create it on the NATS server before you start tresle. ` +
@@ -208,7 +216,13 @@ export function encodeJson(value: unknown): Uint8Array {
 
 export type HistoryRecord =
   | { status: "completed"; output: unknown; attempt: number; at: string; node?: RunTaskNode }
-  | { status: "failed"; error: { name: string; message: string }; attempt: number; at: string; node?: RunTaskNode };
+  | {
+      status: "failed";
+      error: { name: string; message: string };
+      attempt: number;
+      at: string;
+      node?: RunTaskNode;
+    };
 
 export async function readHistory(
   jsm: JetStreamManager,
@@ -238,7 +252,10 @@ export async function writeHistoryOnce(
     });
     return { written: true, record };
   } catch (err) {
-    if (err instanceof JetStreamApiError && err.code === JetStreamApiCodes.StreamWrongLastSequence) {
+    if (
+      err instanceof JetStreamApiError &&
+      err.code === JetStreamApiCodes.StreamWrongLastSequence
+    ) {
       const existing = await readHistory(jsm, runId, key);
       if (existing) return { written: false, record: existing };
     }
@@ -255,13 +272,15 @@ export async function appendExecutionEvent(
       expect: { lastSubjectSequence: 0 },
     });
   } catch (err) {
-    if (err instanceof JetStreamApiError && err.code === JetStreamApiCodes.StreamWrongLastSequence) {
+    if (
+      err instanceof JetStreamApiError &&
+      err.code === JetStreamApiCodes.StreamWrongLastSequence
+    ) {
       return;
     }
     throw err;
   }
 }
-
 
 export { isNonRetryable } from "./errors.ts";
 export { retryDelayMs, validateInput } from "./task.ts";

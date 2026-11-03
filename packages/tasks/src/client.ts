@@ -1,5 +1,10 @@
 import { jetstream, jetstreamManager, type JetStreamClient } from "@nats-io/jetstream";
-import { connect, nuid, type NatsConnection, type NodeConnectionOptions } from "@nats-io/transport-node";
+import {
+  connect,
+  nuid,
+  type NatsConnection,
+  type NodeConnectionOptions,
+} from "@nats-io/transport-node";
 import {
   assertValidRunId,
   encodeJson,
@@ -31,11 +36,15 @@ export interface TriggerResult {
   enqueued: boolean;
 }
 
-export interface ClientConfig extends NodeConnectionOptions {}
+export type ClientConfig = NodeConnectionOptions;
 
 export interface Client {
   readonly connection: NatsConnection;
-  trigger<T extends Triggerable>(target: T, input: TriggerInput<T>, opts?: TriggerOptions): Promise<TriggerResult>;
+  trigger<T extends Triggerable>(
+    target: T,
+    input: TriggerInput<T>,
+    opts?: TriggerOptions,
+  ): Promise<TriggerResult>;
   getHistory(runId: string, key: HistoryKey): Promise<HistoryRecord | undefined>;
   close(): Promise<void>;
 }
@@ -52,7 +61,10 @@ export async function createClient(config: ClientConfig = {}): Promise<Client> {
 }
 
 /** Wraps a connection the caller owns. `close()` does not close it. The streams must exist. */
-export function fromConnection(nc: NatsConnection, opts: { ownsConnection?: boolean } = {}): Client {
+export function fromConnection(
+  nc: NatsConnection,
+  opts: { ownsConnection?: boolean } = {},
+): Client {
   const js = jetstream(nc);
   let jsm: ReturnType<typeof jetstreamManager> | undefined;
   const manager = () => (jsm ??= jetstreamManager(nc));

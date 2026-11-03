@@ -23,11 +23,7 @@ export interface Env {
   stopSignal: AbortSignal;
 }
 
-export async function executeTask(
-  env: Env,
-  task: AnyTask,
-  msg: JsMsg,
-): Promise<void> {
+export async function executeTask(env: Env, task: AnyTask, msg: JsMsg): Promise<void> {
   const lease = await env.heartbeats.start(msg, task.timeoutMs);
   try {
     await executeTaskWithLease(env, task, msg);
@@ -40,28 +36,19 @@ async function executeTaskWithLease(env: Env, task: AnyTask, msg: JsMsg): Promis
   const h = parseHeaders(env, msg);
   if (!h) return;
   const attempt = msg.info.deliveryCount;
-  const log = prefixed(
-    env.logger,
-    `[${task.id} ${h.runId}#${h.step} attempt ${attempt}]`,
-  );
+  const log = prefixed(env.logger, `[${task.id} ${h.runId}#${h.step} attempt ${attempt}]`);
 
   const existing = await env.jetstream.readHistory(h.runId, h.step);
   if (existing) {
     log.info(`already ${existing.status}, skipping`);
-    if (existing.status === "completed")
-      await enqueueNext(env, h, existing.output);
+    if (existing.status === "completed") await enqueueNext(env, h, existing.output);
     await ack(msg, log);
     return;
   }
 
   // Build task context
-  const timeout =
-    task.timeoutMs === undefined
-      ? undefined
-      : AbortSignal.timeout(task.timeoutMs);
-  const signal = timeout
-    ? AbortSignal.any([env.stopSignal, timeout])
-    : env.stopSignal;
+  const timeout = task.timeoutMs === undefined ? undefined : AbortSignal.timeout(task.timeoutMs);
+  const signal = timeout ? AbortSignal.any([env.stopSignal, timeout]) : env.stopSignal;
   const ctx: TaskContext = {
     taskId: task.id,
     runId: h.runId,
@@ -80,21 +67,15 @@ async function executeTaskWithLease(env: Env, task: AnyTask, msg: JsMsg): Promis
     const output = timeout
       ? await withTimeout(task.run(parsed, ctx), timeout)
       : await task.run(parsed, ctx);
-    const { record, written } = await env.jetstream.writeHistoryOnce(
-      h.runId,
-      h.step,
-      {
-        status: "completed",
-        output: output ?? null,
-        attempt,
-        at: new Date().toISOString(),
-        node: h.node,
-      },
-    );
+    const { record, written } = await env.jetstream.writeHistoryOnce(h.runId, h.step, {
+      status: "completed",
+      output: output ?? null,
+      attempt,
+      at: new Date().toISOString(),
+      node: h.node,
+    });
     if (!written)
-      log.warn(
-        `another attempt recorded "${record.status}" first, discarding this result`,
-      );
+      log.warn(`another attempt recorded "${record.status}" first, discarding this result`);
     if (record.status === "completed") await enqueueNext(env, h, record.output);
     await ack(msg, log);
   } catch (err) {
@@ -120,12 +101,7 @@ async function handleFailure(
     return;
   }
 
-  log.error(
-    permanent
-      ? "failed permanently:"
-      : `failed on the last attempt (${attempt}):`,
-    err,
-  );
+  log.error(permanent ? "failed permanently:" : `failed on the last attempt (${attempt}):`, err);
   let record: HistoryRecord;
   try {
     ({ record } = await env.jetstream.writeHistoryOnce(h.runId, h.step, {
@@ -147,15 +123,12 @@ async function handleFailure(
     await ack(msg, log);
     return;
   }
-  if (h.workflowId) await appendWorkflowTerminal(env, h.runId, h.workflowId, "workflow_failed", h.node?.nodeId);
+  if (h.workflowId)
+    await appendWorkflowTerminal(env, h.runId, h.workflowId, "workflow_failed", h.node?.nodeId);
   msg.term(record.error.message.slice(0, 200));
 }
 
-export async function executeWorkflow(
-  env: Env,
-  wf: AnyWorkflow,
-  msg: JsMsg,
-): Promise<void> {
+export async function executeWorkflow(env: Env, wf: AnyWorkflow, msg: JsMsg): Promise<void> {
   const h = parseHeaders(env, msg);
   if (!h) return;
   const log = prefixed(env.logger, `[workflow ${wf.id} ${h.runId}]`);
@@ -190,14 +163,11 @@ export async function executeWorkflow(
   }
 }
 
-async function enqueueNext(
-  env: Env,
-  h: StepHeaders,
-  output: unknown,
-): Promise<void> {
+async function enqueueNext(env: Env, h: StepHeaders, output: unknown): Promise<void> {
   const [nextNode, ...rest] = h.next;
   if (!nextNode) {
-    if (h.workflowId) await appendWorkflowTerminal(env, h.runId, h.workflowId, "workflow_completed");
+    if (h.workflowId)
+      await appendWorkflowTerminal(env, h.runId, h.workflowId, "workflow_completed");
     return;
   }
   await env.jetstream.publishTask(nextNode.taskId, output, {
@@ -232,9 +202,25 @@ async function appendTaskEvent(
   input?: unknown,
 ): Promise<void> {
   if (!node) return;
-  const event: ExecutionEvent = type === "task_started"
-    ? { eventId: `${node.nodeId}:${attempt}:${type}`, type, runId, node, attempt, input, at: new Date().toISOString() }
-    : { eventId: `${node.nodeId}:${attempt}:${type}`, type, runId, node, attempt, at: new Date().toISOString() };
+  const event: ExecutionEvent =
+    type === "task_started"
+      ? {
+          eventId: `${node.nodeId}:${attempt}:${type}`,
+          type,
+          runId,
+          node,
+          attempt,
+          input,
+          at: new Date().toISOString(),
+        }
+      : {
+          eventId: `${node.nodeId}:${attempt}:${type}`,
+          type,
+          runId,
+          node,
+          attempt,
+          at: new Date().toISOString(),
+        };
   await env.jetstream.appendExecutionEvent(event);
 }
 
@@ -245,8 +231,16 @@ async function appendWorkflowTerminal(
   type: "workflow_completed" | "workflow_failed",
   failedNodeId?: string,
 ): Promise<void> {
-  const base = { eventId: `${runId}:${workflowId}:${type}`, type, runId, workflowId, at: new Date().toISOString() };
-  await env.jetstream.appendExecutionEvent(type === "workflow_failed" ? { ...base, type, failedNodeId } : { ...base, type });
+  const base = {
+    eventId: `${runId}:${workflowId}:${type}`,
+    type,
+    runId,
+    workflowId,
+    at: new Date().toISOString(),
+  };
+  await env.jetstream.appendExecutionEvent(
+    type === "workflow_failed" ? { ...base, type, failedNodeId } : { ...base, type },
+  );
 }
 
 function parseHeaders(env: Env, msg: JsMsg): StepHeaders | undefined {
@@ -269,7 +263,8 @@ async function ack(msg: JsMsg, log: Logger): Promise<void> {
 
 function withTimeout<T>(work: T | Promise<T>, signal: AbortSignal): Promise<T> {
   return new Promise<T>((resolve, reject) => {
-    const onAbort = () => reject(signal.reason);
+    // AbortSignal.timeout() gives a DOMException, which is an Error.
+    const onAbort = () => reject(signal.reason as Error);
     if (signal.aborted) return onAbort();
     signal.addEventListener("abort", onAbort, { once: true });
     Promise.resolve(work)

@@ -17,7 +17,10 @@ const logger: Logger = {
 };
 
 const servers = process.env.NATS_URL ?? "nats://localhost:4222";
-const running = await worker.withConfig({ servers, logger }).register([briefingAgent, ...agentTasks]).start();
+const running = await worker
+  .withConfig({ servers, logger })
+  .register([briefingAgent, ...agentTasks])
+  .start();
 const client = await createClient({ servers });
 
 try {

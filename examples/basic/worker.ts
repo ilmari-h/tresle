@@ -7,8 +7,7 @@ const running = await worker
   .start();
 
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
-  process.once(signal, async () => {
-    await running.stop();
-    process.exit(0);
+  process.once(signal, () => {
+    void running.stop().then(() => process.exit(0));
   });
 }

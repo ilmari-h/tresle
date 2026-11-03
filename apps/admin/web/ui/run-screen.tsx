@@ -14,13 +14,11 @@ export function RunScreen({ runId }: { runId: string }) {
       if (r.ok) {
         const next: RunDetail = await r.json();
         setRun(next);
-        setSelected((old) =>
-          old ? next.tasks.find((t) => t.nodeId === old.nodeId) : undefined,
-        );
+        setSelected((old) => (old ? next.tasks.find((t) => t.nodeId === old.nodeId) : undefined));
       }
     }
     void refresh();
-    const poll = setInterval(refresh, 2000);
+    const poll = setInterval(() => void refresh(), 2000);
     const clock = setInterval(() => tick((x) => x + 1), 1000);
     return () => {
       clearInterval(poll);
@@ -39,29 +37,24 @@ export function RunScreen({ runId }: { runId: string }) {
     return (
       <main className="flex h-screen flex-col items-center justify-center gap-3 text-sm text-[var(--muted)]">
         Run not found.
-        <a href="/web" className="hover:text-[var(--text)]">← Back to runs</a>
+        <a href="/web" className="hover:text-[var(--text)]">
+          ← Back to runs
+        </a>
       </main>
     );
   }
   return (
     <main className="flex h-screen min-h-[620px] flex-col">
       <header className="flex h-16 shrink-0 items-center gap-4 border-b border-[var(--line)] px-4">
-        <a
-          href="/web"
-          className="text-lg text-[var(--muted)] hover:text-[var(--text)]"
-        >
+        <a href="/web" className="text-lg text-[var(--muted)] hover:text-[var(--text)]">
           ←
         </a>
         <div className="min-w-0 flex-1">
           <div className="truncate text-sm font-semibold">{run.workflowId}</div>
-          <div className="mono truncate text-[11px] text-[var(--muted)]">
-            {run.runId}
-          </div>
+          <div className="mono truncate text-[11px] text-[var(--muted)]">{run.runId}</div>
         </div>
         <Status value={run.status} />
-        <span className="mono text-xs">
-          {duration(run.startedAt, run.finishedAt)}
-        </span>
+        <span className="mono text-xs">{duration(run.startedAt, run.finishedAt)}</span>
       </header>
       <div className="flex min-h-0 flex-1">
         <FlowChart run={run} onSelect={setSelected} />
@@ -95,9 +88,7 @@ function Inspector({ label, value }: { label: string; value: unknown }) {
         {label}
       </h3>
       <pre className="mono overflow-auto rounded-md border border-[var(--line)] bg-[#101010] p-3 text-xs leading-5 text-[#d8d8d3]">
-        {value === undefined
-          ? "Not available yet"
-          : JSON.stringify(value, null, 2)}
+        {value === undefined ? "Not available yet" : JSON.stringify(value, null, 2)}
       </pre>
     </section>
   );

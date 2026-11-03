@@ -44,7 +44,6 @@ afterAll(async () => {
   await nc.drain();
 });
 
-
 async function startWorker(
   name: string,
   pick: (t: Tasks) => Parameters<typeof worker.register>[0],
@@ -75,7 +74,9 @@ async function historyCounts(runIds: Set<string>): Promise<Map<string, number>> 
   return counts;
 }
 
-type RunState = { terminal: false; reason: string } | { terminal: true; outcome: "completed" | "failed"; at: HistoryKey; record: HistoryRecord };
+type RunState =
+  | { terminal: false; reason: string }
+  | { terminal: true; outcome: "completed" | "failed"; at: HistoryKey; record: HistoryRecord };
 
 async function runState(runId: string): Promise<RunState> {
   const start = await readHistory(jsm, runId, "workflow");
@@ -83,7 +84,8 @@ async function runState(runId: string): Promise<RunState> {
   for (const step of [0, 1, 2]) {
     const rec = await readHistory(jsm, runId, step);
     if (!rec) return { terminal: false, reason: `no record for step ${step}` };
-    if (rec.status === "failed") return { terminal: true, outcome: "failed", at: step, record: rec };
+    if (rec.status === "failed")
+      return { terminal: true, outcome: "failed", at: step, record: rec };
     if (step === 2) return { terminal: true, outcome: "completed", at: step, record: rec };
   }
   throw new Error("unreachable");
@@ -97,9 +99,27 @@ async function runStress(composition: StressComposition): Promise<void> {
 
   try {
     // Mixed registrations: some workers can run only part of the chain.
-    workers.push(await startWorker("w-all-1", (t) => [t.wf, t.add, t.double, t.finish], prefix, stats, composition));
-    workers.push(await startWorker("w-all-2", (t) => [t.wf, t.add, t.double, t.finish], prefix, stats, composition));
-    workers.push(await startWorker("w-front", (t) => [t.add, t.double], prefix, stats, composition));
+    workers.push(
+      await startWorker(
+        "w-all-1",
+        (t) => [t.wf, t.add, t.double, t.finish],
+        prefix,
+        stats,
+        composition,
+      ),
+    );
+    workers.push(
+      await startWorker(
+        "w-all-2",
+        (t) => [t.wf, t.add, t.double, t.finish],
+        prefix,
+        stats,
+        composition,
+      ),
+    );
+    workers.push(
+      await startWorker("w-front", (t) => [t.add, t.double], prefix, stats, composition),
+    );
     workers.push(await startWorker("w-back", (t) => [t.wf, t.finish], prefix, stats, composition));
 
     for (let i = 0; i < CLIENTS; i++) clients.push(await createClient({ servers }));
@@ -112,7 +132,9 @@ async function runStress(composition: StressComposition): Promise<void> {
     const triggers = runIds.flatMap((runId, i) => {
       const sends = [clients[i % CLIENTS]!];
       if (i % DUPLICATE_EVERY === 0) sends.push(clients[(i + 1) % CLIENTS]!);
-      return sends.map((c) => c.trigger(wf, inputs.get(runId)!, { runId }).then((r) => ({ ...r, runId })));
+      return sends.map((c) =>
+        c.trigger(wf, inputs.get(runId)!, { runId }).then((r) => ({ ...r, runId })),
+      );
     });
 
     // Crash two workers while runs are in flight, then add two late workers.
@@ -123,9 +145,17 @@ async function runStress(composition: StressComposition): Promise<void> {
       await crash(workers[2]!);
       await Bun.sleep(300);
       workers.push(
-        await startWorker("w-late-1", (t) => [t.wf, t.add, t.double, t.finish], prefix, stats, composition),
+        await startWorker(
+          "w-late-1",
+          (t) => [t.wf, t.add, t.double, t.finish],
+          prefix,
+          stats,
+          composition,
+        ),
       );
-      workers.push(await startWorker("w-late-2", (t) => [t.double, t.finish], prefix, stats, composition));
+      workers.push(
+        await startWorker("w-late-2", (t) => [t.double, t.finish], prefix, stats, composition),
+      );
     })();
 
     const results = await Promise.all(triggers);
@@ -133,14 +163,17 @@ async function runStress(composition: StressComposition): Promise<void> {
 
     // Duplicate triggers: exactly one enqueue for each run id.
     const enqueued = new Map<string, number>();
-    for (const r of results) enqueued.set(r.runId, (enqueued.get(r.runId) ?? 0) + (r.enqueued ? 1 : 0));
+    for (const r of results)
+      enqueued.set(r.runId, (enqueued.get(r.runId) ?? 0) + (r.enqueued ? 1 : 0));
     for (const runId of runIds) expect(enqueued.get(runId)).toBe(1);
 
     // Wait until every run is terminal.
     const deadline = Date.now() + SETTLE_TIMEOUT_MS;
     let states = new Map<string, RunState>();
     while (Date.now() < deadline) {
-      states = new Map(await Promise.all(runIds.map(async (id) => [id, await runState(id)] as const)));
+      states = new Map(
+        await Promise.all(runIds.map(async (id) => [id, await runState(id)] as const)),
+      );
       if ([...states.values()].every((s) => s.terminal)) break;
       await Bun.sleep(250);
     }
@@ -153,7 +186,12 @@ async function runStress(composition: StressComposition): Promise<void> {
       const { a, b } = inputs.get(runId)!;
       if (roll(runId + "poison") < 10) {
         // A poisoned run fails at step 1 with the NonRetryableError, and step 2 never runs.
-        expect({ runId, at: s.at, outcome: s.outcome, name: s.record.status === "failed" && s.record.error.name }).toEqual({
+        expect({
+          runId,
+          at: s.at,
+          outcome: s.outcome,
+          name: s.record.status === "failed" && s.record.error.name,
+        }).toEqual({
           runId,
           at: 1,
           outcome: "failed",
@@ -162,7 +200,11 @@ async function runStress(composition: StressComposition): Promise<void> {
         expect(await readHistory(jsm, runId, 2)).toBeUndefined();
       } else {
         // Data flows through the chain to the correct run, with no mix of inputs between runs.
-        expect({ runId, outcome: s.outcome, output: s.record.status === "completed" && s.record.output }).toEqual({
+        expect({
+          runId,
+          outcome: s.outcome,
+          output: s.record.status === "completed" && s.record.output,
+        }).toEqual({
           runId,
           outcome: "completed",
           output: { result: (a + b) * 2 + 1 },
@@ -175,7 +217,8 @@ async function runStress(composition: StressComposition): Promise<void> {
     expect([...counts].filter(([, n]) => n !== 1)).toEqual([]);
 
     // Every task ran at least once for each run that reached it.
-    for (const runId of runIds) expect(stats.executions.get(`${runId}:${prefix}-add`) ?? 0).toBeGreaterThanOrEqual(1);
+    for (const runId of runIds)
+      expect(stats.executions.get(`${runId}:${prefix}-add`) ?? 0).toBeGreaterThanOrEqual(1);
 
     // No worker went over its limit for one task.
     expect([...stats.maxInFlight].filter(([, n]) => n > CONCURRENCY)).toEqual([]);
@@ -188,7 +231,11 @@ async function runStress(composition: StressComposition): Promise<void> {
       consumerNames.task(`${prefix}-finish`),
     ]) {
       const info = await jsm.consumers.info(TASKS_STREAM, name);
-      expect({ name, pending: info.num_pending, inFlight: info.num_ack_pending }).toEqual({ name, pending: 0, inFlight: 0 });
+      expect({ name, pending: info.num_pending, inFlight: info.num_ack_pending }).toEqual({
+        name,
+        pending: 0,
+        inFlight: 0,
+      });
     }
     const reaper = await jsm.consumers.info(ADVISORIES_STREAM, REAPER_CONSUMER);
     expect(reaper.num_pending + reaper.num_ack_pending).toBe(0);

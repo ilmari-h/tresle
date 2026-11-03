@@ -1,8 +1,4 @@
-import {
-  AckPolicy,
-  type Consumer,
-  type JsMsg,
-} from "@nats-io/jetstream";
+import { AckPolicy, type Consumer, type JsMsg } from "@nats-io/jetstream";
 import {
   connect,
   nanos,
@@ -67,27 +63,17 @@ export class WorkerBuilder {
   }
 
   /** Registering an item again replaces its concurrency. */
-  register(
-    items: readonly Registrable[],
-    opts: RegisterOptions = {},
-  ): WorkerBuilder {
+  register(items: readonly Registrable[], opts: RegisterOptions = {}): WorkerBuilder {
     const { concurrency = DEFAULT_CONCURRENCY } = opts;
     if (!Number.isInteger(concurrency) || concurrency < 1) {
-      throw new Error(
-        `concurrency must be an integer >= 1, got ${concurrency}`,
-      );
+      throw new Error(`concurrency must be an integer >= 1, got ${concurrency}`);
     }
     const byKey = new Map<string, Registration>();
-    for (const reg of [
-      ...this.registrations,
-      ...items.map((item) => ({ item, concurrency })),
-    ]) {
+    for (const reg of [...this.registrations, ...items.map((item) => ({ item, concurrency }))]) {
       const key = `${reg.item.kind}:${reg.item.id}`;
       const prev = byKey.get(key);
       if (prev && prev.item !== reg.item)
-        throw new Error(
-          `two different ${reg.item.kind}s use the id "${reg.item.id}"`,
-        );
+        throw new Error(`two different ${reg.item.kind}s use the id "${reg.item.id}"`);
       byKey.set(key, reg);
     }
     return new WorkerBuilder(this.config, [...byKey.values()]);
@@ -96,12 +82,7 @@ export class WorkerBuilder {
   async start(): Promise<RunningWorker> {
     if (this.registrations.length === 0)
       throw new Error("register at least one task or workflow before start()");
-    const {
-      ackWaitMs = 30_000,
-      logger = consoleLogger,
-      pullBackoff,
-      ...rest
-    } = this.config;
+    const { ackWaitMs = 30_000, logger = consoleLogger, pullBackoff, ...rest } = this.config;
     const pullDelay = toDelayFn(pullBackoff);
     const nc = await connect(rest);
     try {
