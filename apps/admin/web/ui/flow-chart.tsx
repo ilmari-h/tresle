@@ -1,0 +1,157 @@
+import { useMemo } from "react";
+import {
+  Background,
+  BackgroundVariant,
+  Controls,
+  Handle,
+  Position,
+  ReactFlow,
+  type Edge,
+  type Node,
+  type NodeProps,
+} from "@xyflow/react";
+import type { RunDetail, RunStatus, TaskView } from "../../src/types.ts";
+import { Status, duration } from "./status.tsx";
+
+export function FlowChart({
+  run,
+  onSelect,
+}: {
+  run: RunDetail;
+  onSelect: (task: TaskView) => void;
+}) {
+  const { nodes, edges } = useMemo(() => layout(run), [run]);
+
+  return (
+    <div className="min-w-0 flex-1 bg-[#111]">
+      <ReactFlow
+        nodes={nodes}
+        edges={edges}
+        nodeTypes={nodeTypes}
+        fitView
+        nodesDraggable={false}
+        nodesConnectable={false}
+        onNodeClick={(_, n) => {
+          if (n.type === "task") onSelect(n.data.task as TaskView);
+        }}
+        colorMode="dark"
+      >
+        <Controls showInteractive={false} />
+        <Background
+          variant={BackgroundVariant.Dots}
+          bgColor="#111111"
+          color="rgba(255,255,255,.16)"
+          gap={18}
+          size={1}
+        />
+      </ReactFlow>
+    </div>
+  );
+}
+function TaskNode({ data }: NodeProps) {
+  const task = data.task as TaskView;
+  return (
+    <div className="w-[180px] rounded-md border border-[#343434] bg-[#1b1b1b] px-3 py-2 shadow-lg">
+      <Handle
+        type="target"
+        position={Position.Left}
+        className="!h-1.5 !w-1.5 !border-0 !bg-[#7aa2f7]"
+      />
+      <div className="truncate text-xs font-semibold">{task.taskId}</div>
+      <div className="mt-2 flex items-center justify-between">
+        <Status value={task.status} />
+        <span className="mono text-[10px] text-[var(--muted)]">
+          {duration(task.startedAt, task.finishedAt)}
+        </span>
+      </div>
+      <Handle
+        type="source"
+        position={Position.Right}
+        className="!h-1.5 !w-1.5 !border-0 !bg-[#7aa2f7]"
+      />
+    </div>
+  );
+}
+function WorkflowNode({ data }: NodeProps) {
+  return (
+    <div className="h-full w-full rounded-lg border border-[#2d3444] bg-[#14171d]/80">
+      <div className="absolute left-3 top-2 flex items-center gap-2 text-[10px] font-medium uppercase tracking-[.16em] text-[#7aa2f7]">
+        <span>{String(data.label)}</span>
+        <Status value={data.status as RunStatus} />
+      </div>
+    </div>
+  );
+}
+
+const nodeTypes = {
+  task: TaskNode,
+  workflow: WorkflowNode,
+};
+
+function layout(run: RunDetail): { nodes: Node[]; edges: Edge[] } {
+  const lanes = new Map<string, { path: string[]; tasks: TaskView[] }>();
+  for (const task of run.tasks) {
+    const path = task.workflowPath.length
+      ? task.workflowPath
+      : [run.workflowId];
+    const key = path.join("/");
+    const lane = lanes.get(key) ?? { path, tasks: [] };
+    lane.tasks.push(task);
+    lanes.set(key, lane);
+  }
+  if (!lanes.size)
+    lanes.set(run.workflowId, { path: [run.workflowId], tasks: [] });
+
+  const workflowStatus = new Map(
+    run.workflows.map((workflow) => [workflow.path.join("/"), workflow.status]),
+  );
+  const ordered = [...lanes.entries()].sort((a, b) => {
+    const firstA = a[1].tasks.length ? Math.min(...a[1].tasks.map(stepOf)) : 0;
+    const firstB = b[1].tasks.length ? Math.min(...b[1].tasks.map(stepOf)) : 0;
+    return firstA - firstB || a[1].path.length - b[1].path.length;
+  });
+
+  const nodes: Node[] = [];
+  ordered.forEach(([key, lane], row) => {
+    const steps = lane.tasks.map(stepOf);
+    const firstStep = steps.length ? Math.min(...steps) : 0;
+    const lastStep = steps.length ? Math.max(...steps) : firstStep;
+    const width = Math.max(240, (lastStep - firstStep + 1) * 220 + 20);
+    const groupId = `workflow:${key}`;
+
+    nodes.push({
+      id: groupId,
+      type: "workflow",
+      position: { x: firstStep * 220 + row * 100, y: row * 160 },
+      style: { width, height: 128 },
+      data: {
+        label: lane.path.at(-1),
+        status: workflowStatus.get(key) ?? "running",
+      },
+    });
+    lane.tasks.forEach((task) => {
+      nodes.push({
+        id: task.nodeId,
+        type: "task",
+        parentId: groupId,
+        extent: "parent",
+        position: { x: (stepOf(task) - firstStep) * 220 + 20, y: 48 },
+        data: { task },
+      });
+    });
+  });
+
+  const edges: Edge[] = run.tasks
+    .filter((task) => task.parentNodeId)
+    .map((task) => ({
+      id: `${task.parentNodeId}->${task.nodeId}`,
+      source: task.parentNodeId!,
+      target: task.nodeId,
+      animated: task.status === "running" || task.status === "retrying",
+    }));
+  return { nodes, edges };
+}
+
+function stepOf(task: TaskView): number {
+  return Number(task.nodeId.split(":").at(-1));
+}

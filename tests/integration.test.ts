@@ -74,6 +74,16 @@ async function readEvent(runId: string, eventId: string): Promise<ExecutionEvent
   return stored?.json<ExecutionEvent>();
 }
 
+async function waitForEvent(runId: string, eventId: string, timeoutMs = 10_000): Promise<ExecutionEvent> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const event = await readEvent(runId, eventId);
+    if (event) return event;
+    await Bun.sleep(50);
+  }
+  throw new Error(`no event ${eventId} for ${runId} after ${timeoutMs}ms`);
+}
+
 describe("workflows", () => {
   test("a two-step workflow passes the output of step 0 to step 1", async () => {
     const id = uid();
@@ -106,9 +116,19 @@ describe("workflows", () => {
       output: null,
       node: { taskId: logResult.id, parentWorkflowId: wf.id, workflowPath: [wf.id], parentNodeId: `${runId}:0` },
     });
-    expect(await readEvent(runId, `${runId}:0:1:task_started`)).toMatchObject({
+    expect(await waitForEvent(runId, `${runId}:${wf.id}:workflow_started`)).toMatchObject({
+      type: "workflow_started",
+      workflowId: wf.id,
+      input: { a: 1, b: 2 },
+    });
+    expect(await waitForEvent(runId, `${runId}:0:1:task_started`)).toMatchObject({
       type: "task_started",
       node: { nodeId: `${runId}:0`, taskId: sum.id },
+      input: { a: 1, b: 2 },
+    });
+    expect(await waitForEvent(runId, `${runId}:${wf.id}:workflow_completed`)).toMatchObject({
+      type: "workflow_completed",
+      workflowId: wf.id,
     });
     expect(seen).toEqual([3]);
     expect(logger.lines.some((l) => l.includes("we got 3"))).toBeTrue();

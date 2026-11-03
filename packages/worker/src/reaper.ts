@@ -40,6 +40,16 @@ export async function reap(env: Env, msg: JsMsg): Promise<void> {
           `reaper: ${stored.subject} ${h.runId}#${key} failed after ${advisory.deliveries} deliveries`,
         );
       }
+      if (h.workflowId) {
+        await env.jetstream.appendExecutionEvent({
+          eventId: `${h.runId}:${h.workflowId}:workflow_failed`,
+          type: "workflow_failed",
+          runId: h.runId,
+          workflowId: h.workflowId,
+          failedNodeId: h.node?.nodeId,
+          at: new Date().toISOString(),
+        });
+      }
       await env.jetstream.deleteTaskMessage(advisory.stream_seq);
     }
     await msg.ackAck();

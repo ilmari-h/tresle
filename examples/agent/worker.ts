@@ -6,7 +6,7 @@ const running = await worker
   .register([briefingAgent, ...agentTasks])
   .start();
 
-console.log("🤖 <system> The briefing agent is ready.");
+console.log("🛰️ <system> Deep-space response orchestration is ready.");
 
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.once(signal, async () => {

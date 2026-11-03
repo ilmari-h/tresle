@@ -149,14 +149,24 @@ export interface RunTaskNode {
   parentNodeId?: string;
 }
 
-export type ExecutionEvent = {
+interface EventBase {
   eventId: string;
-  type: "task_started" | "task_retrying";
   runId: string;
-  node: RunTaskNode;
-  attempt: number;
   at: string;
-};
+}
+
+export type ExecutionEvent =
+  | (EventBase & { type: "task_started"; node: RunTaskNode; attempt: number; input: unknown })
+  | (EventBase & { type: "task_retrying"; node: RunTaskNode; attempt: number })
+  | (EventBase & {
+      type: "workflow_started";
+      workflowId: string;
+      workflowPath: string[];
+      parentNodeId?: string;
+      input: unknown;
+    })
+  | (EventBase & { type: "workflow_completed"; workflowId: string })
+  | (EventBase & { type: "workflow_failed"; workflowId: string; failedNodeId?: string });
 
 export function makeHeaders(h: StepHeaders): MsgHdrs {
   const hdrs = natsHeaders();

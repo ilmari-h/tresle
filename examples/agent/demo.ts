@@ -10,7 +10,7 @@ const completed = new Promise<void>((resolve) => {
 const logger: Logger = {
   info: (message, ...args) => {
     console.log(message, ...args);
-    if (message.includes("🤖 <publisher>")) markComplete();
+    if (message.includes("✅ <orchestrator>")) markComplete();
   },
   warn: console.warn,
   error: console.error,
@@ -22,10 +22,12 @@ const client = await createClient({ servers });
 
 try {
   const { runId } = await client.trigger(briefingAgent, {
-    topic: "How small teams can use durable AI agents",
-    audience: "engineering leaders",
+    observatory: "Cerro Ventana Array",
+    target: "NGC 4993 outer halo",
+    frameCount: 384,
+    urgency: "critical",
   });
-  console.log(`🤖 <client> Briefing run queued: ${runId}`);
+  console.log(`🚀 <client> Deep-space response queued: ${runId}`);
   await completed;
 } finally {
   await client.close();
