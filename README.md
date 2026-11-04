@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="./logo.svg" alt="Tresle logo" width="120" />
+  <img src="./logo.svg" alt="Tresle logo" width="90" />
   <h1><code>tresle</code></h1>
 </div>
 
