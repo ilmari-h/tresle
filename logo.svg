@@ -1,4 +1,30 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="1000" viewBox="0 0 250 237">
-  <path fill="#FFFFFF" d="M 44 161 L 117 89 L 117 209 L 82 209 L 82 161 Z"/>
-  <path fill="#FFFFFF" d="M 127 81 L 167 37 L 220 37 L 165 95 L 165 209 L 127 209 Z"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="1000" viewBox="0 0 1000 1000" role="img" aria-label="Clean geometric blue gradient logo">
+  <defs>
+    <linearGradient id="mainBlue" x1="0" y1="0" x2="0.85" y2="1" objectBoundingBox="true">
+      <stop offset="0%" stop-color="#1E90FF"/>
+      <stop offset="67%" stop-color="#1684F4"/>
+      <stop offset="100%" stop-color="#0D70DA"/>
+    </linearGradient>
+    <linearGradient id="rightBlue" gradientUnits="userSpaceOnUse" x1="660" y1="240" x2="660" y2="620">
+      <stop offset="0%" stop-color="#1E90FF"/>
+      <stop offset="18%" stop-color="#1E90FF"/>
+      <stop offset="55%" stop-color="#1680EB"/>
+      <stop offset="82%" stop-color="#106ED2"/>
+      <stop offset="100%" stop-color="#0B62C8"/>
+    </linearGradient>
+    <linearGradient id="rearLeg" x1="0.65" y1="0" x2="0.12" y2="1">
+      <stop offset="0%" stop-color="#1E90FF"/>
+      <stop offset="40%" stop-color="#177DE8"/>
+      <stop offset="72%" stop-color="#106BD0"/>
+      <stop offset="100%" stop-color="#0B5BBE"/>
+    </linearGradient>
+  </defs>
+  <!-- Upper right nested angle, shaded slightly darker toward its lower tip. -->
+  <path fill="url(#rightBlue)" d="M 629.6 240.0 L 600 164 H 826 Q 849 164 835 184 L 610.4 487.9 Q 603.2 497.5 596.0 487.9 L 526.7 395.9 Q 519.5 386.3 526.7 376.7 Z"/>
+  <!-- Bold diagonal crossing the front, connected to the broad top edge. -->
+  <path fill="url(#mainBlue)" d="M 163 164 H 826 Q 849 164 835 184 L 823.2 200 H 351 L 382 270 L 789 811 Q 802 830 778 830 H 655 Q 631 830 616 809 L 154 184 Q 140 164 163 164 Z"/>
+  <!-- Cover the top face as one continuous straight bar, with the triangular opening beginning below it. -->
+  <path fill="#1E90FF" d="M 163 164 H 826 Q 849 164 835 184 L 771.4 270 H 609 L 609 270 H 382 L 360 239 H 196 L 154 184 Q 140 164 163 164 Z"/>
+  <!-- Independent rear leg: close upper gap, visibly darkens all the way to the foot. -->
+  <path fill="url(#rearLeg)" d="M 392.6 574.1 L 462.5 668.6 Q 469.6 678.3 462.5 687.9 L 373.0 809.0 Q 358.0 830.0 334.0 830.0 H 211.0 Q 187.0 830.0 200.0 811.0 L 378.3 574.0 Q 385.5 564.4 392.6 574.1 Z"/>
 </svg>
