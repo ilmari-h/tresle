@@ -1,7 +1,7 @@
 import { createClient } from "@tresle/tasks";
-import { ourWorkflow } from "./basic.ts";
+import { fulfillOrder } from "./basic.ts";
 
 const client = await createClient({ servers: process.env.NATS_URL ?? "nats://localhost:4222" });
-const { runId } = await client.trigger(ourWorkflow, { a: 1, b: 2 });
-console.log(`triggered ${ourWorkflow.id}, run ${runId}`);
+const { runId } = await client.trigger(fulfillOrder, { orderId: "order-1042" });
+console.log(`triggered ${fulfillOrder.id}, run ${runId}`);
 await client.close();

@@ -29,7 +29,7 @@ export async function getRun(js: JetStream, runId: string): Promise<RunDetail | 
 }
 
 /** Builds the run, its tasks, and its workflows from the messages of one run, oldest first. */
-function buildRunDetail(runId: string, messages: HistoryMessage[]): RunDetail {
+export function buildRunDetail(runId: string, messages: HistoryMessage[]): RunDetail {
   const tasks = tasksOf(messages);
   const events = messages.map(({ value }) => value).filter((value) => "type" in value);
   const started = events.find((event) => event.type === "workflow_started");
@@ -38,13 +38,15 @@ function buildRunDetail(runId: string, messages: HistoryMessage[]): RunDetail {
   );
 
   // A task triggered on its own has no workflow_started event.
-  const workflowId = started?.workflowId ?? tasks[0]?.workflowPath[0] ?? "task";
+  const standaloneTask = started ? undefined : tasks[0];
+  const workflowId = started?.workflowId ?? standaloneTask?.taskId ?? "task";
+  const status = runStatus(ended, standaloneTask);
   return {
     runId,
     workflowId,
-    status: ended ? (ended.type === "workflow_completed" ? "completed" : "failed") : "running",
+    status,
     startedAt: started?.at ?? messages[0]!.value.at,
-    finishedAt: ended?.at,
+    finishedAt: ended?.at ?? (status === "running" ? undefined : standaloneTask?.finishedAt),
     input: started?.input,
     completed: tasks.filter((task) => task.status === "completed").length,
     failed: tasks.filter((task) => task.status === "failed").length,
@@ -52,6 +54,17 @@ function buildRunDetail(runId: string, messages: HistoryMessage[]): RunDetail {
     tasks,
     workflows: workflowsOf(workflowId, started?.parentNodeId, tasks),
   };
+}
+
+function runStatus(
+  ended: Extract<ExecutionEvent, { type: "workflow_completed" | "workflow_failed" }> | undefined,
+  standaloneTask: TaskView | undefined,
+): RunStatus {
+  if (ended) return ended.type === "workflow_completed" ? "completed" : "failed";
+  if (standaloneTask?.status === "completed" || standaloneTask?.status === "failed") {
+    return standaloneTask.status;
+  }
+  return "running";
 }
 
 /** Returns the current state of each task in the run, in step order. */

@@ -42,6 +42,13 @@ export interface RunDetail extends RunSummary {
   workflows: WorkflowView[];
 }
 
+export type TaskStatusDetail = TaskView & { durationMs?: number };
+
+export type RunStatusDetail = Omit<RunDetail, "tasks"> & {
+  durationMs: number;
+  tasks: TaskStatusDetail[];
+};
+
 export interface RunListResponse {
   runs: RunSummary[];
   nextCursor?: string;

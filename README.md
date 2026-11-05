@@ -39,30 +39,54 @@ import { createClient, task, workflow } from "@tresle/tasks";
 import { Worker } from "@tresle/worker";
 import { z } from "zod";
 
-export const sum = task({
-  id: "sum",
-  input: z.object({ a: z.number(), b: z.number() }),
-  run: (input) => ({ someNumber: input.a + input.b }),
+const order = z.object({
+  orderId: z.string(),
+  customerEmail: z.string().email(),
+  items: z.array(z.object({ sku: z.string(), quantity: z.number() })),
+});
+const reservedOrder = order.extend({ reservationId: z.string() });
+
+export const fetchOrder = task({
+  id: "fetch-order",
+  input: z.object({ orderId: z.string() }),
+  run: ({ orderId }) => commerceApi.getOrder(orderId),
 });
 
-export const logResult = task({
-  id: "log-result",
-  input: z.object({ someNumber: z.number() }),
-  run: (input, ctx) => ctx.info("we got " + input.someNumber),
+export const reserveInventory = task({
+  id: "reserve-inventory",
+  input: order,
+  run: async (input) => ({
+    ...input,
+    ...(await warehouseApi.reserve(input.orderId, input.items)),
+  }),
 });
 
-export const sumWorkflow = workflow({ id: "sum-workflow", run: sum });
-export const ourWorkflow = workflow({ id: "our-workflow", run: sumWorkflow.then(logResult) });
+export const sendConfirmation = task({
+  id: "send-confirmation",
+  input: reservedOrder,
+  run: (input) => emailApi.sendConfirmation(input.customerEmail, input.orderId),
+});
+
+// The snippet omits the mock API clients.
+export const fulfillOrder = workflow({
+  id: "fulfill-order",
+  run: fetchOrder.then(reserveInventory).then(sendConfirmation),
+});
 
 // Worker process
 await new Worker(
   { servers: "nats://localhost:4222" },
-  [{ workflow: ourWorkflow }, { task: sum }, { task: logResult }],
+  [
+    { workflow: fulfillOrder },
+    { task: fetchOrder },
+    { task: reserveInventory },
+    { task: sendConfirmation },
+  ],
 ).start();
 
 // Client process
 const client = await createClient({ servers: "nats://localhost:4222" });
-await client.trigger(ourWorkflow, { a: 1, b: 2 });
+await client.trigger(fulfillOrder, { orderId: "order-1042" });
 ```
 
 ### Rust
@@ -197,7 +221,7 @@ docker compose up -d && bun run --cwd examples/typescript/long-running run
 
 The `ideate` workflow searches the web, runs the `scrape-sources` child workflow, ranks the sources, and composes an idea. Then it runs the `render-pipeline` child workflow. The render step takes 40 seconds. The script prints a link to the run in the admin app.
 
-The small arithmetic example uses separate worker and trigger processes:
+Run the order example in two processes:
 
 ```sh
 bun run --cwd examples/typescript/basic worker
