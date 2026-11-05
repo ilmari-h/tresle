@@ -12,9 +12,9 @@ It is built on top of NATS JetStream.
   - Scale as far as needed by scaling your NATS deployment and your worker instances
 - Background tasks
   - Trigger tasks from application code to run in the background
-  - Trestle handles orchestration and retry logic
-  - Write your tasks in either TypeScript or Rust
-  - Trigger tasks using TypeScript or Rust bindings, or by calling NATS JetStream directly
+    - You can use Rust or TypeScript bindings, or by calling NATS JetStream directly
+  - Write task definitions in either TypeScript or Rust
+  - Trestle handles delivery, orchestration and retry logic
 - Durable workflows
   - Chain tasks into step-by-step execution logic with retry from last failed step
 - Task versioning
@@ -23,13 +23,16 @@ It is built on top of NATS JetStream.
   - Task execution starts milliseconds from invocation
 - Fine-grained control over your worker fleet
   - Configure dedicated workers for specific tasks
-  - E.g. you can setup a dedicated worker for CPU demanding tasks on a more powerful machine
+  - E.g. you can setup a dedicated worker for computationally heavy tasks on a more powerful machine
 
 ## Use
 
-- `@tresle/tasks`: define tasks and workflows, and trigger them from a client.
-- `@tresle/worker`: run a worker that executes the tasks it registers.
+You can write task definitions in Rust or TypeScript.
+Tasks can also be invoked in a language agnostic way, the only thing you need is a NATS connection.
 
+### TypeScript
+
+Use `@tresle/tasks` to define and trigger tasks and workflows. Use `@tresle/worker` to run a worker.
 
 ```ts
 import { createClient, task, workflow } from "@tresle/tasks";
@@ -62,10 +65,77 @@ const client = await createClient({ servers: "nats://localhost:4222" });
 await client.trigger(ourWorkflow, { a: 1, b: 2 });
 ```
 
-A workflow can contain tasks and other workflows. Tresle checks each input and output boundary, then flattens the workflow into a task sequence. The worker registers the workflow definition, but it does not create a workflow consumer. The client sends a marked workflow-start message to the first task. The worker checks the workflow ID and first task against its registered definition before it runs the task. Later messages do not have the start marker, so a repeated first task does not restart the workflow.
+### Rust
 
-Every worker that registers the first task of a workflow must also register that workflow definition.
-Registering a root workflow includes its flattened child workflows. Register a child separately only when clients can trigger it directly. All worker processes that register the same workflow ID must use the same definition.
+The `tresle-worker` crate includes task and workflow definitions, the worker, and the client. Task dependencies are explicit. Use `()` for a task without dependencies, or pass a cloneable process-local handle such as an `Arc` or database pool.
+
+```rust
+use serde::{Deserialize, Serialize};
+use tresle_worker::{Client, Task, TaskContext, TaskError, Worker, WorkerConfig, Workflow};
+
+#[derive(Clone, Deserialize, Serialize)]
+struct AddInput { a: i64, b: i64 }
+
+#[derive(Clone, Serialize)]
+struct AddOutput { value: i64 }
+
+async fn add(
+    (): (),
+    input: AddInput,
+    _context: TaskContext,
+) -> Result<AddOutput, TaskError> {
+    Ok(AddOutput { value: input.a + input.b })
+}
+
+let config = WorkerConfig::default();
+let add = Task::new("add", (), add);
+let workflow = Workflow::new("add-workflow", add.reference());
+let workflow_to_trigger = workflow.clone();
+
+let running = Worker::new(
+    config.clone(),
+    vec![workflow.registration(), add.registration(10)],
+).start().await?;
+
+let client = Client::connect(config).await?;
+client.trigger_workflow(&workflow_to_trigger, AddInput { a: 1, b: 2 }).await?;
+```
+
+See the complete runnable [Rust example](./packages/worker/examples/basic.rs).
+
+### NATS JetStream
+
+Any JetStream client can invoke a registered task. Publish the input envelope to the task subject with a run ID, step number, node description, and unique message ID. Wait for the JetStream publish acknowledgement. Its `duplicate` field tells you whether the server accepted a new run.
+
+```text
+subject: tresle.task.sum
+
+headers:
+  Nats-Msg-Id: run-123:0
+  Tresle-Run-Id: run-123
+  Tresle-Step: 0
+  Tresle-Node: {"nodeId":"run-123:0","step":0,"taskId":"sum"}
+
+payload:
+  {"input":{"a":1,"b":2}}
+```
+
+To start a registered workflow, publish to its first task subject. Add the workflow ID and the explicit workflow-start marker:
+
+```text
+subject: tresle.task.sum
+
+headers:
+  Nats-Msg-Id: run-123:0
+  Tresle-Run-Id: run-123
+  Tresle-Step: 0
+  Tresle-Workflow: our-workflow
+  Tresle-Workflow-Start: true
+  Tresle-Node: {"nodeId":"run-123:0","step":0,"taskId":"sum"}
+
+payload:
+  {"input":{"a":1,"b":2}}
+```
 
 ## JetStream layout
 
