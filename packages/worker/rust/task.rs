@@ -25,9 +25,12 @@ where
     I: DeserializeOwned + Send + 'static,
     O: Serialize + Send + 'static,
 {
-    pub fn new<F, Fut>(id: impl Into<String>, handler: F) -> Self
+    /// Creates a task definition.
+    /// Allows passing in any process-local dependencies in `dependencies`.
+    pub fn new<D, F, Fut>(id: impl Into<String>, dependencies: D, handler: F) -> Self
     where
-        F: Fn(I, TaskContext) -> Fut + Send + Sync + 'static,
+        D: Clone + Send + Sync + 'static,
+        F: Fn(D, I, TaskContext) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<O, TaskError>> + Send + 'static,
     {
         let id = id.into();
@@ -42,7 +45,7 @@ where
             });
             match parsed {
                 Ok(value) => {
-                    let task = handler(value, context);
+                    let task = handler(dependencies.clone(), value, context);
                     Box::pin(async move {
                         let output = task.await?;
                         serde_json::to_value(output).map_err(|error| {

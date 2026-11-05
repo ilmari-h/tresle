@@ -7,13 +7,14 @@ Tresle (a deliberate misspelling of *trestle*) is a framework for orchestrating 
 It is built on top of NATS JetStream.
 
 **Features:**
-- Define your tasks in either TypeScript and Rust
 - Scales with your infrastructure
   - Run everything on your own infrastrucutre
   - Scale as far as needed by scaling your NATS deployment and your worker instances
 - Background tasks
-  - Trigger tasks from applicaiton code to run in the background
+  - Trigger tasks from application code to run in the background
   - Trestle handles orchestration and retry logic
+  - Write your tasks in either TypeScript or Rust
+  - Trigger tasks using TypeScript or Rust bindings, or by calling NATS JetStream directly
 - Durable workflows
   - Chain tasks into step-by-step execution logic with retry from last failed step
 - Task versioning
@@ -111,6 +112,12 @@ Required: the names, the subjects, and the retention. You can tune the other val
 The consumers belong to tresle. The worker creates and updates them, and they use the replicas of their stream.
 
 ## Examples
+
+This Rust example has two tasks and one workflow. The binary starts a worker, triggers the workflow, and waits for the result:
+
+```sh
+cargo run -p tresle-worker --example basic
+```
 
 Run the long-running example:
 

@@ -1,3 +1,4 @@
+mod client;
 mod config;
 mod error;
 mod model;
@@ -9,6 +10,7 @@ mod worker;
 #[allow(dead_code)]
 mod napi_bridge;
 
+pub use client::{Client, TriggerResult};
 pub use config::{
     AuthConfig, ExponentialBackoff, PullBackoff, StreamMode, TlsConfig, WorkerConfig,
 };

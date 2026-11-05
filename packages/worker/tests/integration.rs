@@ -28,11 +28,15 @@ async fn a_rust_worker_executes_a_rust_task() {
         .as_nanos();
     let task_id = format!("rust-add-{suffix}");
     let run_id = format!("rust-run-{suffix}");
-    let task = Task::new(task_id.clone(), |input: AddInput, _context| async move {
-        Ok::<_, TaskError>(AddOutput {
-            value: input.a + input.b,
-        })
-    });
+    let task = Task::new(
+        task_id.clone(),
+        (),
+        |(), input: AddInput, _context| async move {
+            Ok::<_, TaskError>(AddOutput {
+                value: input.a + input.b,
+            })
+        },
+    );
     let running = Worker::new(
         WorkerConfig {
             servers: vec![servers.clone()],

@@ -246,7 +246,7 @@ fn validate_registrations(registrations: &[Registration]) -> Result<(), WorkerEr
     Ok(())
 }
 
-async fn connect(config: &WorkerConfig) -> Result<async_nats::Client, WorkerError> {
+pub(crate) async fn connect(config: &WorkerConfig) -> Result<async_nats::Client, WorkerError> {
     let mut options = async_nats::ConnectOptions::new();
     if let Some(name) = &config.name {
         options = options.name(name);
@@ -278,7 +278,10 @@ async fn connect(config: &WorkerConfig) -> Result<async_nats::Client, WorkerErro
         .map_err(WorkerError::nats)
 }
 
-async fn ensure_streams(context: &jetstream::Context, mode: StreamMode) -> Result<(), WorkerError> {
+pub(crate) async fn ensure_streams(
+    context: &jetstream::Context,
+    mode: StreamMode,
+) -> Result<(), WorkerError> {
     let configs = [
         StreamConfig {
             name: TASKS_STREAM.into(),
