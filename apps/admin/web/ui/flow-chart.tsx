@@ -132,31 +132,37 @@ function layout(run: RunDetail): { nodes: Node[]; edges: Edge[] } {
   // Nodes that are the source of an edge. A dot shows only where an edge connects.
   const parentIds = new Set(run.tasks.map((task) => task.parentNodeId));
 
+  // Absolute x of each task node. A group starts one column to the right of the task before it.
+  const taskX = new Map<string, number>();
+
   const nodes: Node[] = [];
   ordered.forEach(([key, lane], row) => {
-    const steps = lane.tasks.map(stepOf);
-    const firstStep = steps.length ? Math.min(...steps) : 0;
-    const lastStep = steps.length ? Math.max(...steps) : firstStep;
-    const width = Math.max(240, (lastStep - firstStep + 1) * 220 + 20);
+    const width = Math.max(240, lane.tasks.length * COLUMN_WIDTH + GROUP_PADDING);
     const groupId = `workflow:${key}`;
+    const before = lane.tasks[0]?.parentNodeId;
+    const groupX = before ? (taskX.get(before) ?? 0) - GROUP_PADDING + COLUMN_WIDTH : 0;
+    lane.tasks.forEach((task, index) => {
+      taskX.set(task.nodeId, groupX + index * COLUMN_WIDTH + GROUP_PADDING);
+    });
 
     nodes.push({
       id: groupId,
       type: "workflow",
-      position: { x: firstStep * 220 + row * 100, y: row * 160 },
+      position: { x: groupX, y: row * 160 },
       style: { width, height: 128 },
       data: {
         label: lane.path.at(-1),
         status: workflowStatus.get(key) ?? "running",
       },
     });
-    lane.tasks.forEach((task) => {
+    lane.tasks.forEach((task, index) => {
       nodes.push({
         id: task.nodeId,
         type: "task",
         parentId: groupId,
         extent: "parent",
-        position: { x: (stepOf(task) - firstStep) * 220 + 20, y: 48 },
+        // Position is relative to the group. Only the tasks of this workflow take a column.
+        position: { x: index * COLUMN_WIDTH + GROUP_PADDING, y: 48 },
         data: {
           task,
           hasIncoming: task.parentNodeId !== undefined,
@@ -176,6 +182,11 @@ function layout(run: RunDetail): { nodes: Node[]; edges: Edge[] } {
     }));
   return { nodes, edges };
 }
+
+/** Horizontal space for one task node, in px. */
+const COLUMN_WIDTH = 220;
+/** Space between the group border and its first task, in px. */
+const GROUP_PADDING = 20;
 
 function stepOf(task: TaskView): number {
   return Number(task.nodeId.split(":").at(-1));

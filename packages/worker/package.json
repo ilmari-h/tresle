@@ -5,9 +5,25 @@
   "exports": {
     ".": "./src/index.ts"
   },
+  "scripts": {
+    "build:native": "napi build --platform --release --features napi --output-dir native",
+    "build:native:debug": "napi build --platform --features napi --output-dir native",
+    "native:packages": "napi create-npm-dirs",
+    "native:prepublish": "napi pre-publish -t npm"
+  },
+  "napi": {
+    "binaryName": "tresle-worker-native",
+    "targets": [
+      "aarch64-apple-darwin",
+      "x86_64-apple-darwin",
+      "aarch64-unknown-linux-gnu",
+      "x86_64-unknown-linux-gnu"
+    ]
+  },
   "dependencies": {
-    "@tresle/tasks": "workspace:*",
-    "@nats-io/jetstream": "^3.4.0",
-    "@nats-io/transport-node": "^3.4.0"
+    "@tresle/tasks": "workspace:*"
+  },
+  "devDependencies": {
+    "@napi-rs/cli": "^3.4.1"
   }
 }

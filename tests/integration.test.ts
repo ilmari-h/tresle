@@ -6,7 +6,15 @@ import {
   type StreamConfig,
 } from "@nats-io/jetstream";
 import { connect, nanos, nuid, type NatsConnection } from "@nats-io/transport-node";
-import { createClient, NonRetryableError, task, workflow, type Client } from "@tresle/tasks";
+import {
+  createClient,
+  NonRetryableError,
+  task,
+  workflow,
+  type AnyTask,
+  type AnyWorkflow,
+  type Client,
+} from "@tresle/tasks";
 import {
   consumerNames,
   ADVISORIES_STREAM,
@@ -22,7 +30,7 @@ import {
   type HistoryRecord,
   type ExecutionEvent,
 } from "@tresle/tasks/internal";
-import { worker, type Logger, type RunningWorker } from "@tresle/worker";
+import { Worker, type Logger, type Registrable, type RunningWorker } from "@tresle/worker";
 import { z } from "zod";
 
 const servers = process.env.NATS_URL ?? "nats://localhost:4222";
@@ -55,15 +63,12 @@ function captureLogger(): Logger & { lines: string[] } {
   return { lines, info: push, warn: push, error: push };
 }
 
-async function start(
-  items: Parameters<typeof worker.register>[0],
-  cfg: { ackWaitMs?: number } = {},
-) {
+async function start(items: readonly (AnyTask | AnyWorkflow)[], cfg: { ackWaitMs?: number } = {}) {
   const logger = captureLogger();
-  const w = await worker
-    .withConfig({ servers, logger, ...cfg })
-    .register(items)
-    .start();
+  const registrations: Registrable[] = items.map((item) =>
+    item.kind === "task" ? { task: item } : { workflow: item },
+  );
+  const w = await new Worker({ servers, logger, ...cfg }, registrations).start();
   running.push(w);
   return { w, logger };
 }
@@ -423,6 +428,22 @@ describe("tasks", () => {
     );
   });
 
+  test("the client triggers a task by ID without a local schema", async () => {
+    const untyped = task({
+      id: `untyped-${uid()}`,
+      input: z.object({ value: z.number() }),
+      run: ({ value }) => value + 1,
+    });
+    await start([untyped]);
+
+    const { runId } = await client.triggerTask(untyped.id, { value: 4 });
+
+    expect(await waitForHistory(runId, 0)).toMatchObject({
+      status: "completed",
+      output: 5,
+    });
+  });
+
   test("a timeout aborts ctx.signal and fails the attempt", async () => {
     let aborted = false;
     const slow = task({
@@ -474,15 +495,14 @@ describe("concurrency", () => {
     expect(stats.done).toBe(6);
   }
 
-  test("register sets the limit for the items in that call", async () => {
+  test("each task registration sets its own limit", async () => {
     const limited = trackedTask(`limited-${uid()}`);
     const open = trackedTask(`open-${uid()}`);
     const logger = captureLogger();
-    const w = await worker
-      .withConfig({ servers, logger })
-      .register([limited.t], { concurrency: 1 })
-      .register([open.t], { concurrency: 3 })
-      .start();
+    const w = await new Worker({ servers, logger }, [
+      { task: limited.t, concurrency: 1 },
+      { task: open.t, concurrency: 3 },
+    ]).start();
     running.push(w);
 
     await Promise.all([runSix(limited.t, limited.stats), runSix(open.t, open.stats)]);
@@ -498,8 +518,16 @@ describe("concurrency", () => {
 
   test("an invalid limit throws", () => {
     const t = task({ id: `bad-limit-${uid()}`, input: z.object({}), run: () => {} });
-    expect(() => worker.register([t], { concurrency: 0 })).toThrow(/concurrency/);
-    expect(() => worker.register([t], { concurrency: 1.5 })).toThrow(/concurrency/);
+    expect(() => new Worker({}, [{ task: t, concurrency: 0 }])).toThrow(/concurrency/);
+    expect(() => new Worker({}, [{ task: t, concurrency: 1.5 }])).toThrow(/concurrency/);
+  });
+
+  test("a workflow cannot set concurrency", () => {
+    const t = task({ id: `workflow-limit-task-${uid()}`, input: z.object({}), run: () => {} });
+    const wf = workflow({ id: `workflow-limit-${uid()}`, run: t });
+    const registration = { workflow: wf };
+    Object.assign(registration, { concurrency: 2 });
+    expect(() => new Worker({}, [registration])).toThrow(/workflow.*cannot set concurrency/);
   });
 });
 

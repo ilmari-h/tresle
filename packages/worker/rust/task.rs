@@ -1,0 +1,178 @@
+use crate::{
+    error::TaskError,
+    model::{Handler, RetryPolicy, TaskContext},
+};
+use serde::{Serialize, de::DeserializeOwned};
+use std::{future::Future, marker::PhantomData, sync::Arc};
+
+#[derive(Clone)]
+pub struct Task<I, O> {
+    pub(crate) erased: ErasedTask,
+    marker: PhantomData<fn(I) -> O>,
+}
+
+#[doc(hidden)]
+#[derive(Clone)]
+pub struct ErasedTask {
+    pub id: String,
+    pub retry: RetryPolicy,
+    pub timeout_ms: Option<u64>,
+    pub handler: Handler,
+}
+
+impl<I, O> Task<I, O>
+where
+    I: DeserializeOwned + Send + 'static,
+    O: Serialize + Send + 'static,
+{
+    pub fn new<F, Fut>(id: impl Into<String>, handler: F) -> Self
+    where
+        F: Fn(I, TaskContext) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<O, TaskError>> + Send + 'static,
+    {
+        let id = id.into();
+        let task_id = id.clone();
+        let handler = Arc::new(move |input: serde_json::Value, context: TaskContext| {
+            let parsed = serde_json::from_value::<I>(input).map_err(|error| {
+                TaskError::named(
+                    "InputValidationError",
+                    format!("invalid input for \"{task_id}\": {error}"),
+                    true,
+                )
+            });
+            match parsed {
+                Ok(value) => {
+                    let task = handler(value, context);
+                    Box::pin(async move {
+                        let output = task.await?;
+                        serde_json::to_value(output).map_err(|error| {
+                            TaskError::named("SerializationError", error.to_string(), false)
+                        })
+                    }) as crate::model::HandlerFuture
+                }
+                Err(error) => Box::pin(async move { Err(error) }),
+            }
+        });
+        Self {
+            erased: ErasedTask {
+                id,
+                retry: RetryPolicy::default(),
+                timeout_ms: None,
+                handler,
+            },
+            marker: PhantomData,
+        }
+    }
+
+    pub fn retry(mut self, retry: RetryPolicy) -> Self {
+        self.erased.retry = retry;
+        self
+    }
+
+    pub fn timeout_ms(mut self, timeout_ms: u64) -> Self {
+        self.erased.timeout_ms = Some(timeout_ms);
+        self
+    }
+
+    pub fn reference(&self) -> TaskRef<I, O> {
+        TaskRef::new(self.erased.id.clone())
+    }
+
+    pub fn registration(self, concurrency: usize) -> Registration {
+        Registration {
+            item: RegistrationItem::Task(self.erased),
+            concurrency,
+        }
+    }
+
+    pub fn id(&self) -> &str {
+        &self.erased.id
+    }
+}
+
+#[derive(Clone)]
+pub struct TaskRef<I, O> {
+    pub(crate) id: String,
+    marker: PhantomData<fn(I) -> O>,
+}
+
+impl<I, O> TaskRef<I, O> {
+    pub fn new(id: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            marker: PhantomData,
+        }
+    }
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+}
+
+#[doc(hidden)]
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowStep {
+    pub task_id: String,
+    pub workflow_path: Vec<String>,
+}
+
+#[derive(Clone)]
+pub struct Workflow<I, O> {
+    pub(crate) id: String,
+    pub(crate) steps: Vec<WorkflowStep>,
+    marker: PhantomData<fn(I) -> O>,
+}
+
+impl<I, O> Workflow<I, O> {
+    pub fn new(id: impl Into<String>, first: TaskRef<I, O>) -> Self {
+        let id = id.into();
+        Self {
+            steps: vec![WorkflowStep {
+                task_id: first.id,
+                workflow_path: vec![id.clone()],
+            }],
+            id,
+            marker: PhantomData,
+        }
+    }
+
+    pub fn then<N>(mut self, next: TaskRef<O, N>) -> Workflow<I, N> {
+        self.steps.push(WorkflowStep {
+            task_id: next.id,
+            workflow_path: vec![self.id.clone()],
+        });
+        Workflow {
+            id: self.id,
+            steps: self.steps,
+            marker: PhantomData,
+        }
+    }
+
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn registration(self) -> Registration {
+        Registration {
+            item: RegistrationItem::Workflow {
+                id: self.id,
+                steps: self.steps,
+            },
+            concurrency: 1,
+        }
+    }
+}
+
+#[doc(hidden)]
+pub(crate) enum RegistrationItem {
+    Task(ErasedTask),
+    Workflow {
+        id: String,
+        steps: Vec<WorkflowStep>,
+    },
+}
+
+pub struct Registration {
+    pub(crate) item: RegistrationItem,
+    pub(crate) concurrency: usize,
+}

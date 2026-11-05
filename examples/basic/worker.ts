@@ -1,10 +1,11 @@
-import { worker } from "@tresle/worker";
+import { Worker } from "@tresle/worker";
 import { logResult, ourWorkflow, sum } from "./basic.ts";
 
-const running = await worker
-  .withConfig({ servers: process.env.NATS_URL ?? "nats://localhost:4222" })
-  .register([ourWorkflow, sum, logResult])
-  .start();
+const running = await new Worker({ servers: process.env.NATS_URL ?? "nats://localhost:4222" }, [
+  { workflow: ourWorkflow },
+  { task: sum },
+  { task: logResult },
+]).start();
 
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.once(signal, () => {

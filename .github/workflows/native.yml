@@ -1,0 +1,53 @@
+name: native
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+      - run: cargo test -p tresle-worker --lib --all-features
+      - run: docker compose up -d
+      - run: bun run native:build
+      - run: bun test
+
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-14
+            target: aarch64-apple-darwin
+          - runner: macos-13
+            target: x86_64-apple-darwin
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - run: bun install --frozen-lockfile
+      - run: bunx napi build --platform --release --features napi --target ${{ matrix.target }} --output-dir native
+        working-directory: packages/worker
+      - run: bun -e "require('./packages/worker/native/index.js')"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: worker-${{ matrix.target }}
+          path: packages/worker/native/*.node

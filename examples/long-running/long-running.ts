@@ -121,14 +121,3 @@ export const ideate = workflow({
   id: "ideate",
   run: searchWeb.then(scrapeSources).then(rankSources).then(composeIdea).then(renderPipeline),
 });
-
-export const allTasks = [
-  fetchPages,
-  extractText,
-  prepareScene,
-  renderScene,
-  publishRender,
-  searchWeb,
-  rankSources,
-  composeIdea,
-];

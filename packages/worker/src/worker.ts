@@ -1,233 +1,273 @@
-import { AckPolicy, type Consumer, type JsMsg } from "@nats-io/jetstream";
-import {
-  connect,
-  nanos,
-  type NatsConnection,
-  type NodeConnectionOptions,
-} from "@nats-io/transport-node";
-import type { AnyTask, AnyWorkflow } from "@tresle/tasks";
-import {
-  ADVISORIES_STREAM,
-  consumerNames,
-  REAPER_CONSUMER,
-  subjects,
-  TASKS_STREAM,
-} from "@tresle/tasks/internal";
-import { sleep, toDelayFn, type PullBackoff } from "./backoff.ts";
-import { executeTask, executeWorkflow, type Env } from "./execute.ts";
-import { Heartbeats } from "./heartbeats.ts";
-import { WorkerJetStream } from "./jetstream.ts";
-import { consoleLogger, type Logger } from "./logger.ts";
-import { reap } from "./reaper.ts";
+import type { AnyTask, AnyWorkflow, TaskContext } from "@tresle/tasks";
+import { isNonRetryable, validateInput } from "@tresle/tasks/internal";
+import { createRequire } from "node:module";
+import { consoleLogger, prefixed, type Logger } from "./logger.ts";
 
-export type Registrable = AnyTask | AnyWorkflow;
+export type Registrable =
+  | {
+      readonly task: AnyTask;
+      readonly workflow?: never;
+      /** Maximum parallel runs for this task. Default 10. */
+      readonly concurrency?: number;
+    }
+  | {
+      readonly workflow: AnyWorkflow;
+      readonly task?: never;
+      readonly concurrency?: never;
+    };
 
-export interface RegisterOptions {
-  /** How many tasks of the given types this worker can run concurrently **/
-  concurrency?: number;
+export type AuthConfig =
+  | { type: "token"; token: string }
+  | { type: "userpass"; username: string; password: string }
+  | { type: "credentials"; path: string };
+
+export interface TlsConfig {
+  caFile?: string;
+  certFile?: string;
+  keyFile?: string;
 }
 
-interface Registration {
-  item: Registrable;
-  concurrency: number;
+export interface ExponentialBackoff {
+  /** Default 500. */
+  initialMs?: number;
+  /** Default 2. */
+  factor?: number;
+  /** Default 30000. */
+  maxMs?: number;
 }
 
-const DEFAULT_CONCURRENCY = 10;
+export type PullBackoff = ExponentialBackoff | readonly number[];
 
-export interface WorkerConfig extends NodeConnectionOptions {
+export interface WorkerConfig {
+  servers?: string | readonly string[];
+  name?: string;
+  auth?: AuthConfig;
+  tls?: TlsConfig;
   /** Lease length. The worker extends it with a heartbeat at a third of this value. Default 30000. */
   ackWaitMs?: number;
   logger?: Logger;
-  /** Delay between pulls after a pull fails. Resets after a pull that works. Default exponential, 500ms to 30s. */
+  /** Delay between pulls after a pull fails. Default exponential, 500ms to 30s. */
   pullBackoff?: PullBackoff;
 }
 
 export interface RunningWorker {
-  readonly connection: NatsConnection;
-  /** Stops pulling, waits for in-flight handlers, then drains the connection. */
+  /** Stops pulling, cancels contexts, waits for handlers, then drains the native connection. */
   stop(): Promise<void>;
 }
 
-const PULL_EXPIRES_MS = 2000;
-const WORKFLOW_MAX_DELIVER = 10;
-const REAPER_MAX_DELIVER = 20;
+interface Registration {
+  item: AnyTask | AnyWorkflow;
+  concurrency: number;
+}
 
-export class WorkerBuilder {
+interface Invocation {
+  invocationId: string;
+  taskId: string;
+  runId: string;
+  workflowId?: string;
+  step: number;
+  attempt: number;
+  input: unknown;
+}
+
+interface BridgeResult {
+  ok: boolean;
+  output?: unknown;
+  error?: { name: string; message: string; nonRetryable: boolean };
+}
+
+interface NativeRunningWorker {
+  stop(): Promise<void>;
+}
+
+interface NativeModule {
+  startWorker(
+    config: Buffer,
+    registrations: Buffer,
+    dispatch: (payload: Buffer) => Promise<Buffer>,
+    cancel: (invocationId: Buffer) => void,
+    log: (record: Buffer) => void,
+  ): Promise<NativeRunningWorker>;
+}
+
+const DEFAULT_CONCURRENCY = 10;
+
+export class Worker {
+  private readonly registrations: readonly Registration[];
+
   constructor(
     private readonly config: WorkerConfig,
-    private readonly registrations: readonly Registration[],
-  ) {}
-
-  withConfig(config: WorkerConfig): WorkerBuilder {
-    return new WorkerBuilder({ ...this.config, ...config }, this.registrations);
-  }
-
-  /** Registering an item again replaces its concurrency. */
-  register(items: readonly Registrable[], opts: RegisterOptions = {}): WorkerBuilder {
-    const { concurrency = DEFAULT_CONCURRENCY } = opts;
-    if (!Number.isInteger(concurrency) || concurrency < 1) {
-      throw new Error(`concurrency must be an integer >= 1, got ${concurrency}`);
-    }
+    registrations: readonly Registrable[],
+  ) {
     const byKey = new Map<string, Registration>();
-    for (const reg of [...this.registrations, ...items.map((item) => ({ item, concurrency }))]) {
-      const key = `${reg.item.kind}:${reg.item.id}`;
-      const prev = byKey.get(key);
-      if (prev && prev.item !== reg.item)
-        throw new Error(`two different ${reg.item.kind}s use the id "${reg.item.id}"`);
-      byKey.set(key, reg);
+    for (const registration of registrations) {
+      let item: AnyTask | AnyWorkflow;
+      let concurrency: number;
+      if (registration.task !== undefined) {
+        item = registration.task;
+        concurrency = registration.concurrency ?? DEFAULT_CONCURRENCY;
+      } else if (registration.workflow !== undefined) {
+        item = registration.workflow;
+        concurrency = 1;
+        if ("concurrency" in registration) {
+          throw new Error(`workflow "${item.id}" cannot set concurrency`);
+        }
+      } else {
+        throw new Error("a registration must contain a task or workflow");
+      }
+      if (!Number.isInteger(concurrency) || concurrency < 1) {
+        throw new Error(`concurrency must be an integer >= 1, got ${concurrency}`);
+      }
+      const key = `${item.kind}:${item.id}`;
+      if (byKey.has(key)) {
+        throw new Error(`duplicate ${item.kind} id "${item.id}"`);
+      }
+      byKey.set(key, { item, concurrency });
     }
-    return new WorkerBuilder(this.config, [...byKey.values()]);
+    this.registrations = [...byKey.values()];
   }
 
   async start(): Promise<RunningWorker> {
-    if (this.registrations.length === 0)
-      throw new Error("register at least one task or workflow before start()");
-    const { ackWaitMs = 30_000, logger = consoleLogger, pullBackoff, ...rest } = this.config;
-    const pullDelay = toDelayFn(pullBackoff);
-    const nc = await connect(rest);
-    try {
-      return await run(nc, this.registrations, {
-        ackWaitMs,
+    if (this.registrations.length === 0) {
+      throw new Error("provide at least one task or workflow");
+    }
+    const { logger = consoleLogger, ...config } = this.config;
+    validateConfig(config);
+    const tasks = new Map<string, AnyTask>();
+    const nativeTasks: unknown[] = [];
+    const nativeWorkflows: unknown[] = [];
+    for (const { item, concurrency } of this.registrations) {
+      if (item.kind === "task") {
+        tasks.set(item.id, item);
+        nativeTasks.push({
+          id: item.id,
+          retry: item.retry,
+          timeoutMs: item.timeoutMs,
+          concurrency,
+        });
+      } else {
+        nativeWorkflows.push({
+          id: item.id,
+          steps: item.tasks.map(({ task, workflowPath }) => ({ taskId: task.id, workflowPath })),
+        });
+      }
+    }
+
+    const controllers = new Map<string, AbortController>();
+    const dispatch = async (payload: Buffer): Promise<Buffer> => {
+      const invocation = JSON.parse(payload.toString("utf8")) as Invocation;
+      const task = tasks.get(invocation.taskId);
+      if (!task) {
+        return encodeResult({
+          ok: false,
+          error: {
+            name: "TaskNotRegisteredError",
+            message: `task "${invocation.taskId}" is not registered in this Bun worker`,
+            nonRetryable: false,
+          },
+        });
+      }
+      const controller = new AbortController();
+      controllers.set(invocation.invocationId, controller);
+      const log = prefixed(
         logger,
-        pullDelay,
-        connectionOptions: rest,
-      });
-    } catch (err) {
-      await nc.close();
-      throw err;
-    }
-  }
-}
-
-export const worker = new WorkerBuilder({}, []);
-
-async function run(
-  nc: NatsConnection,
-  registrations: readonly Registration[],
-  opts: {
-    ackWaitMs: number;
-    logger: Logger;
-    pullDelay: (failures: number) => number;
-    connectionOptions: NodeConnectionOptions;
-  },
-): Promise<RunningWorker> {
-  const jetstream = await WorkerJetStream.create(nc);
-  await jetstream.ensureStreams();
-  const heartbeats = await Heartbeats.create(opts.connectionOptions, opts.ackWaitMs);
-  const stop = new AbortController();
-  const env: Env = {
-    jetstream,
-    heartbeats,
-    logger: opts.logger,
-    ackWaitMs: opts.ackWaitMs,
-    stopSignal: stop.signal,
-  };
-
-  const consumers: {
-    stream: string;
-    name: string;
-    handle: (m: JsMsg) => Promise<void>;
-    loops: number;
-  }[] = [];
-
-  // Setup reaper
-  // Records failures after exchausted retries and deletes dead messages
-  await jetstream.upsertConsumer(ADVISORIES_STREAM, {
-    durable_name: REAPER_CONSUMER,
-    ack_policy: AckPolicy.Explicit,
-    ack_wait: nanos(opts.ackWaitMs),
-    max_deliver: REAPER_MAX_DELIVER,
-  });
-  consumers.push({
-    stream: ADVISORIES_STREAM,
-    name: REAPER_CONSUMER,
-    handle: (m) => reap(env, m),
-    loops: 1,
-  });
-
-  // Setup worker to consume tasks
-  for (const { item, concurrency } of registrations) {
-    const { name, cfg, handle } =
-      item.kind === "task"
-        ? {
-            name: consumerNames.task(item.id),
-            cfg: {
-              filter_subject: subjects.task(item.id),
-              max_deliver: item.retry.maxAttempts,
-            },
-            handle: (m: JsMsg) => executeTask(env, item, m),
-          }
-        : {
-            name: consumerNames.workflow(item.id),
-            cfg: {
-              filter_subject: subjects.workflow(item.id),
-              max_deliver: WORKFLOW_MAX_DELIVER,
-            },
-            handle: (m: JsMsg) => executeWorkflow(env, item, m),
-          };
-    await jetstream.upsertConsumer(TASKS_STREAM, {
-      durable_name: name,
-      ack_policy: AckPolicy.Explicit,
-      ack_wait: nanos(opts.ackWaitMs),
-      ...cfg,
-    });
-    consumers.push({ stream: TASKS_STREAM, name, handle, loops: concurrency });
-  }
-
-  const loops: Promise<void>[] = [];
-  for (const c of consumers) {
-    const consumer = await jetstream.getConsumer(c.stream, c.name);
-    for (let i = 0; i < c.loops; i++)
-      loops.push(pullLoop(c.name, consumer, c.handle, opts.pullDelay, env));
-  }
-  const summary = registrations.map(
-    ({ item, concurrency }) => `${item.kind}:${item.id} x${concurrency}`,
-  );
-  opts.logger.info(`tresle worker started: ${summary.join(", ")}`);
-
-  let stopPromise: Promise<void> | undefined;
-  return {
-    connection: nc,
-    stop: () =>
-      (stopPromise ??= (async () => {
-        stop.abort();
-        await Promise.all(loops);
-        await heartbeats.close();
-        await nc.drain();
-      })()),
-  };
-}
-
-async function pullLoop(
-  name: string,
-  consumer: Consumer,
-  handle: (m: JsMsg) => Promise<void>,
-  pullDelay: (failures: number) => number,
-  env: Env,
-): Promise<void> {
-  let failures = 0;
-  while (!env.stopSignal.aborted) {
-    let msg: JsMsg | null;
-    try {
-      msg = await consumer.next({ expires: PULL_EXPIRES_MS });
-    } catch (err) {
-      if (env.stopSignal.aborted) return;
-      failures++;
-      const delay = pullDelay(failures);
-      env.logger.warn(
-        `pull from ${name} failed (${failures} in a row), retrying in ${delay}ms:`,
-        err,
+        `[${task.id} ${invocation.runId}#${invocation.step} attempt ${invocation.attempt}]`,
       );
-      await sleep(delay, env.stopSignal);
-      continue;
-    }
-    failures = 0;
-    if (!msg) continue;
-    try {
-      await handle(msg);
-    } catch (err) {
-      // The lease expires and JetStream delivers the message again.
-      env.logger.error(`handler for ${msg.subject} seq ${msg.seq} threw:`, err);
-    }
+      const context: TaskContext = {
+        taskId: task.id,
+        runId: invocation.runId,
+        workflowId: invocation.workflowId,
+        step: invocation.step,
+        attempt: invocation.attempt,
+        signal: controller.signal,
+        ...log,
+      };
+      try {
+        const input = await validateInput(task.id, task.input, invocation.input);
+        const output = await task.run(input, context);
+        return encodeResult({ ok: true, output: output ?? null });
+      } catch (error) {
+        return encodeResult({
+          ok: false,
+          error: {
+            name: error instanceof Error ? error.name : "Error",
+            message: error instanceof Error ? error.message : String(error),
+            nonRetryable: isNonRetryable(error),
+          },
+        });
+      } finally {
+        controllers.delete(invocation.invocationId);
+      }
+    };
+    const cancel = (payload: Buffer): void => {
+      controllers.get(payload.toString("utf8"))?.abort();
+    };
+    const nativeLog = (payload: Buffer): void => {
+      const record = JSON.parse(payload.toString("utf8")) as {
+        level: "info" | "warn" | "error";
+        message: string;
+      };
+      logger[record.level](record.message);
+    };
+    const running = await loadNative().startWorker(
+      Buffer.from(JSON.stringify(normalizeConfig(config))),
+      Buffer.from(JSON.stringify({ tasks: nativeTasks, workflows: nativeWorkflows })),
+      dispatch,
+      cancel,
+      nativeLog,
+    );
+    return { stop: () => running.stop() };
   }
+}
+
+function encodeResult(result: BridgeResult): Buffer {
+  try {
+    return Buffer.from(JSON.stringify(result));
+  } catch (error) {
+    return Buffer.from(
+      JSON.stringify({
+        ok: false,
+        error: {
+          name: "SerializationError",
+          message: error instanceof Error ? error.message : String(error),
+          nonRetryable: false,
+        },
+      } satisfies BridgeResult),
+    );
+  }
+}
+
+function normalizeConfig(config: Omit<WorkerConfig, "logger">): unknown {
+  return {
+    ...config,
+    servers:
+      config.servers === undefined
+        ? ["nats://localhost:4222"]
+        : typeof config.servers === "string"
+          ? [config.servers]
+          : [...config.servers],
+  };
+}
+
+function validateConfig(config: Omit<WorkerConfig, "logger">): void {
+  if (
+    config.ackWaitMs !== undefined &&
+    (!Number.isInteger(config.ackWaitMs) || config.ackWaitMs < 3)
+  ) {
+    throw new Error("ackWaitMs must be an integer >= 3");
+  }
+  if (config.tls && Boolean(config.tls.certFile) !== Boolean(config.tls.keyFile)) {
+    throw new Error("tls.certFile and tls.keyFile must be set together");
+  }
+  if (Array.isArray(config.pullBackoff) && config.pullBackoff.length === 0) {
+    throw new Error("pullBackoff: the schedule must have at least one entry");
+  }
+}
+
+let loadedNative: NativeModule | undefined;
+function loadNative(): NativeModule {
+  if (loadedNative) return loadedNative;
+  const require = createRequire(import.meta.url);
+  loadedNative = require("../native/index.js") as NativeModule;
+  return loadedNative;
 }

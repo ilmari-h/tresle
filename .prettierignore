@@ -1,2 +1,7 @@
 bun.lock
 *.md
+node_modules/
+dist/
+target/
+packages/worker/native/
+packages/worker/npm/

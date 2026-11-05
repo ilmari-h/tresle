@@ -1,14 +1,39 @@
 import { createClient } from "@tresle/tasks";
-import { worker } from "@tresle/worker";
-import { allTasks, ideate } from "./long-running.ts";
+import { Worker, type Registrable } from "@tresle/worker";
+import {
+  composeIdea,
+  extractText,
+  fetchPages,
+  ideate,
+  prepareScene,
+  publishRender,
+  rankSources,
+  renderScene,
+  searchWeb,
+} from "./long-running.ts";
 
 const servers = process.env.NATS_URL ?? "nats://localhost:4222";
 const adminUrl = process.env.ADMIN_URL ?? "http://localhost:3000";
 
-const running = await worker
-  .withConfig({ servers })
-  .register([ideate, ...allTasks])
-  .start();
+const registrations: Registrable[] = [
+  // Workflow entry point.
+  { workflow: ideate },
+
+  // scrape-sources tasks.
+  { task: fetchPages },
+  { task: extractText },
+
+  // render-pipeline tasks.
+  { task: prepareScene },
+  { task: renderScene },
+  { task: publishRender },
+
+  // ideate tasks.
+  { task: searchWeb },
+  { task: rankSources },
+  { task: composeIdea },
+];
+const running = await new Worker({ servers }, registrations).start();
 const client = await createClient({ servers });
 
 try {

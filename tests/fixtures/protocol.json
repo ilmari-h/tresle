@@ -1,0 +1,24 @@
+{
+  "taskId": "sample-task",
+  "workflowId": "sample-workflow",
+  "runId": "run-1",
+  "step": 2,
+  "subjects": {
+    "task": "tresle.task.sample-task",
+    "workflow": "tresle.workflow.sample-workflow",
+    "history": "tresle.history.run-1.2"
+  },
+  "consumers": {
+    "task": "task_sample-task",
+    "workflow": "workflow_sample-workflow"
+  },
+  "messageIds": {
+    "step": "run-1:2",
+    "workflow": "run-1:workflow"
+  },
+  "headers": {
+    "Tresle-Run-Id": "run-1",
+    "Tresle-Step": "2",
+    "Tresle-Workflow": "sample-workflow"
+  }
+}

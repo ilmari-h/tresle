@@ -1,10 +1,10 @@
 export {
-  worker,
-  WorkerBuilder,
+  Worker,
   type WorkerConfig,
   type RunningWorker,
   type Registrable,
-  type RegisterOptions,
+  type AuthConfig,
+  type TlsConfig,
 } from "./worker.ts";
-export type { PullBackoff, ExponentialBackoff } from "./backoff.ts";
+export type { PullBackoff, ExponentialBackoff } from "./worker.ts";
 export type { Logger } from "./logger.ts";

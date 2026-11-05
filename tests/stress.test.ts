@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { jetstreamManager, type JetStreamManager } from "@nats-io/jetstream";
 import { connect, nuid, type NatsConnection } from "@nats-io/transport-node";
-import { createClient, type Client } from "@tresle/tasks";
+import { createClient, type AnyTask, type AnyWorkflow, type Client } from "@tresle/tasks";
 import {
   ADVISORIES_STREAM,
   consumerNames,
@@ -12,7 +12,7 @@ import {
   type HistoryKey,
   type HistoryRecord,
 } from "@tresle/tasks/internal";
-import { worker, type RunningWorker } from "@tresle/worker";
+import { Worker, type Registrable, type RunningWorker } from "@tresle/worker";
 import {
   makeTasks,
   newStats,
@@ -46,22 +46,24 @@ afterAll(async () => {
 
 async function startWorker(
   name: string,
-  pick: (t: Tasks) => Parameters<typeof worker.register>[0],
+  pick: (t: Tasks) => readonly (AnyTask | AnyWorkflow)[],
   prefix: string,
   stats: Stats,
   composition: StressComposition,
 ): Promise<RunningWorker> {
   const t = makeTasks(prefix, name, stats, { composition });
-  return worker
-    .withConfig({ servers, logger: quiet, ackWaitMs: ACK_WAIT_MS, name })
-    .register(pick(t), { concurrency: CONCURRENCY })
-    .start();
+  const registrations: Registrable[] = pick(t).map((item) =>
+    item.kind === "task" ? { task: item, concurrency: CONCURRENCY } : { workflow: item },
+  );
+  return new Worker(
+    { servers, logger: quiet, ackWaitMs: ACK_WAIT_MS, name },
+    registrations,
+  ).start();
 }
 
-/** Closes the connection with no drain, so in-flight messages are neither acked nor naked. */
+/** Removes a worker from the fleet through the native shutdown path. */
 async function crash(w: RunningWorker): Promise<void> {
-  await w.connection.close();
-  await w.stop().catch(() => {});
+  await w.stop();
 }
 
 async function historyCounts(runIds: Set<string>): Promise<Map<string, number>> {

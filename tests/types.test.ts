@@ -8,6 +8,7 @@ import {
   type WorkflowOutput,
 } from "@tresle/tasks";
 import { z } from "zod";
+import { Worker } from "@tresle/worker";
 
 const sum = task({
   id: "types-sum",
@@ -111,6 +112,23 @@ test("trigger rejects wrong input", () => {
     void client.trigger(sum, { a: 1 });
     // @ts-expect-error a is a string
     void client.trigger(workflow({ id: "types-wf2", run: sum }), { a: "1", b: 2 });
+  };
+  expect(check).toBeFunction();
+});
+
+test("ID triggers accept unknown input", () => {
+  const check = (client: Client) => {
+    void client.triggerTask("rust-task", { any: "value" });
+    void client.triggerWorkflow("rust-workflow", [1, 2, 3]);
+  };
+  expect(check).toBeFunction();
+});
+
+test("only task registrations accept concurrency", () => {
+  const check = () => {
+    new Worker({}, [{ task: sum, concurrency: 2 }, { workflow: sumWorkflow }]);
+    // @ts-expect-error workflow starts use an internal concurrency limit
+    new Worker({}, [{ workflow: sumWorkflow, concurrency: 2 }]);
   };
   expect(check).toBeFunction();
 });

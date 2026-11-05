@@ -45,6 +45,10 @@ export interface Client {
     input: TriggerInput<T>,
     opts?: TriggerOptions,
   ): Promise<TriggerResult>;
+  /** Triggers a task by ID without local schema validation. */
+  triggerTask(id: string, input: unknown, opts?: TriggerOptions): Promise<TriggerResult>;
+  /** Triggers a workflow by ID without local schema validation. */
+  triggerWorkflow(id: string, input: unknown, opts?: TriggerOptions): Promise<TriggerResult>;
   getHistory(runId: string, key: HistoryKey): Promise<HistoryRecord | undefined>;
   close(): Promise<void>;
 }
@@ -71,11 +75,45 @@ export function fromConnection(
   return {
     connection: nc,
     trigger: (target, input, triggerOpts) => trigger(js, target, input, triggerOpts),
+    triggerTask: (id, input, triggerOpts) => triggerById(js, "task", id, input, triggerOpts),
+    triggerWorkflow: (id, input, triggerOpts) =>
+      triggerById(js, "workflow", id, input, triggerOpts),
     getHistory: async (runId, key) => readHistory(await manager(), runId, key),
     close: async () => {
       if (opts.ownsConnection) await nc.drain();
     },
   };
+}
+
+async function triggerById(
+  js: JetStreamClient,
+  kind: "task" | "workflow",
+  id: string,
+  input: unknown,
+  opts: TriggerOptions = {},
+): Promise<TriggerResult> {
+  const runId = opts.runId ?? nuid.next();
+  assertValidRunId(runId);
+  // Keep task and workflow IDs on the same public character set as definitions.
+  if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(id)) {
+    throw new Error(`invalid ${kind} id "${id}": use only letters, digits, "_" and "-"`);
+  }
+  const ack =
+    kind === "task"
+      ? await js.publish(subjects.task(id), encodeJson({ input }), {
+          msgID: msgIds.step(runId, 0),
+          headers: makeHeaders({
+            runId,
+            step: 0,
+            node: { nodeId: `${runId}:0`, step: 0, taskId: id },
+            next: [],
+          }),
+        })
+      : await js.publish(subjects.workflow(id), encodeJson({ input }), {
+          msgID: msgIds.workflow(runId),
+          headers: makeHeaders({ runId, step: 0, workflowId: id, next: [] }),
+        });
+  return { runId, enqueued: !ack.duplicate };
 }
 
 async function trigger(

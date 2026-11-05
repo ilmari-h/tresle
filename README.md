@@ -7,6 +7,7 @@ Tresle (a deliberate misspelling of *trestle*) is a framework for orchestrating 
 It is built on top of NATS JetStream.
 
 **Features:**
+- Define your tasks in either TypeScript and Rust
 - Scales with your infrastructure
   - Run everything on your own infrastrucutre
   - Scale as far as needed by scaling your NATS deployment and your worker instances
@@ -14,7 +15,7 @@ It is built on top of NATS JetStream.
   - Trigger tasks from applicaiton code to run in the background
   - Trestle handles orchestration and retry logic
 - Durable workflows
-  - Exactly-once execution guarantee and resume on failure
+  - Chain tasks into step-by-step execution logic with retry from last failed step
 - Task versioning
   - Easily and safely migrate your tasks on existing deployments
 - Low latency
@@ -31,7 +32,7 @@ It is built on top of NATS JetStream.
 
 ```ts
 import { createClient, task, workflow } from "@tresle/tasks";
-import { worker } from "@tresle/worker";
+import { Worker } from "@tresle/worker";
 import { z } from "zod";
 
 export const sum = task({
@@ -50,7 +51,10 @@ export const sumWorkflow = workflow({ id: "sum-workflow", run: sum });
 export const ourWorkflow = workflow({ id: "our-workflow", run: sumWorkflow.then(logResult) });
 
 // Worker process
-await worker.withConfig({ servers: "nats://localhost:4222" }).register([ourWorkflow, sum, logResult]).start();
+await new Worker(
+  { servers: "nats://localhost:4222" },
+  [{ workflow: ourWorkflow }, { task: sum }, { task: logResult }],
+).start();
 
 // Client process
 const client = await createClient({ servers: "nats://localhost:4222" });
