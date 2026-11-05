@@ -101,7 +101,7 @@ let client = Client::connect(config).await?;
 client.trigger_workflow(&workflow_to_trigger, AddInput { a: 1, b: 2 }).await?;
 ```
 
-See the complete runnable [Rust example](./packages/worker/examples/basic.rs).
+See the complete runnable [Rust example](./examples/rust/src/main.rs).
 
 ### NATS JetStream
 
@@ -186,13 +186,13 @@ The consumers belong to tresle. The worker creates and updates them, and they us
 This Rust example has two tasks and one workflow. The binary starts a worker, triggers the workflow, and waits for the result:
 
 ```sh
-cargo run -p tresle-worker --example basic
+cargo run -p tresle-example-rust
 ```
 
 Run the long-running example:
 
 ```sh
-docker compose up -d && bun run --cwd examples/long-running run
+docker compose up -d && bun run --cwd examples/typescript/long-running run
 ```
 
 The `ideate` workflow searches the web, runs the `scrape-sources` child workflow, ranks the sources, and composes an idea. Then it runs the `render-pipeline` child workflow. The render step takes 40 seconds. The script prints a link to the run in the admin app.
@@ -200,8 +200,8 @@ The `ideate` workflow searches the web, runs the `scrape-sources` child workflow
 The small arithmetic example uses separate worker and trigger processes:
 
 ```sh
-bun run --cwd examples/basic worker
-bun run --cwd examples/basic trigger
+bun run --cwd examples/typescript/basic worker
+bun run --cwd examples/typescript/basic trigger
 ```
 
 ## Develop

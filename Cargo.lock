@@ -1381,6 +1381,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tresle-example-rust"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tokio",
+ "tresle-worker",
+]
+
+[[package]]
 name = "tresle-worker"
 version = "0.1.0"
 dependencies = [

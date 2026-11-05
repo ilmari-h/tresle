@@ -41,7 +41,7 @@
         "typescript": "^5.9.0",
       },
     },
-    "examples/basic": {
+    "examples/typescript/basic": {
       "name": "@tresle/example-basic",
       "dependencies": {
         "@tresle/tasks": "workspace:*",
@@ -49,7 +49,7 @@
         "zod": "^4.0.0",
       },
     },
-    "examples/long-running": {
+    "examples/typescript/long-running": {
       "name": "@tresle/example-long-running",
       "dependencies": {
         "@tresle/tasks": "workspace:*",
@@ -292,9 +292,9 @@
 
     "@tresle/admin": ["@tresle/admin@workspace:apps/admin"],
 
-    "@tresle/example-basic": ["@tresle/example-basic@workspace:examples/basic"],
+    "@tresle/example-basic": ["@tresle/example-basic@workspace:examples/typescript/basic"],
 
-    "@tresle/example-long-running": ["@tresle/example-long-running@workspace:examples/long-running"],
+    "@tresle/example-long-running": ["@tresle/example-long-running@workspace:examples/typescript/long-running"],
 
     "@tresle/tasks": ["@tresle/tasks@workspace:packages/tasks"],
 
