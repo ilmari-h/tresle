@@ -14,7 +14,7 @@ It is built on top of NATS JetStream.
   - Trigger tasks from application code to run in the background
     - You can use Rust or TypeScript bindings, or by calling NATS JetStream directly
   - Write task definitions in either TypeScript or Rust
-  - Trestle handles delivery, orchestration and retry logic
+  - Tresle handles delivery, orchestration and retry logic
 - Durable workflows
   - Chain tasks into step-by-step execution logic with retry from last failed step
 - Task versioning
