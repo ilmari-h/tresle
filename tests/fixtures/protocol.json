@@ -5,16 +5,13 @@
   "step": 2,
   "subjects": {
     "task": "tresle.task.sample-task",
-    "workflow": "tresle.workflow.sample-workflow",
     "history": "tresle.history.run-1.2"
   },
   "consumers": {
-    "task": "task_sample-task",
-    "workflow": "workflow_sample-workflow"
+    "task": "task_sample-task"
   },
   "messageIds": {
-    "step": "run-1:2",
-    "workflow": "run-1:workflow"
+    "step": "run-1:2"
   },
   "headers": {
     "Tresle-Run-Id": "run-1",

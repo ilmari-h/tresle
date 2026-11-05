@@ -202,6 +202,111 @@ describe("workflows", () => {
     expect(await waitForHistory(runId, 4)).toMatchObject({ output: { value: 5 } });
   });
 
+  test("a root registration includes repeated child workflows", async () => {
+    const id = uid();
+    const increment = task({
+      id: `child-increment-${id}`,
+      input: z.object({ value: z.number() }),
+      run: ({ value }) => ({ value: value + 1 }),
+    });
+    const child = workflow({ id: `child-${id}`, run: increment });
+    const root = workflow({ id: `root-${id}`, run: child.then(child) });
+    await start([root, increment]);
+
+    const { runId } = await client.trigger(root, { value: 0 });
+
+    expect(await waitForHistory(runId, 1)).toMatchObject({
+      status: "completed",
+      output: { value: 2 },
+      node: {
+        taskId: increment.id,
+        parentWorkflowId: child.id,
+        workflowPath: [root.id, child.id],
+      },
+    });
+  });
+
+  test("a repeated first task does not restart its workflow", async () => {
+    const id = uid();
+    let calls = 0;
+    const increment = task({
+      id: `increment-${id}`,
+      input: z.object({ value: z.number() }),
+      run: ({ value }) => {
+        calls++;
+        return { value: value + 1 };
+      },
+    });
+    const wf = workflow({ id: `repeat-${id}`, run: increment.then(increment).then(increment) });
+    await start([wf, increment]);
+
+    const { runId } = await client.trigger(wf, { value: 0 });
+
+    expect(await waitForHistory(runId, 2)).toMatchObject({
+      status: "completed",
+      output: { value: 3 },
+    });
+    expect(calls).toBe(3);
+  });
+
+  test("a workflow start rejects a task that is not the registered first task", async () => {
+    const id = uid();
+    const first = task({ id: `expected-${id}`, input: z.object({}), run: () => {} });
+    let wrongCalls = 0;
+    const wrong = task({
+      id: `wrong-${id}`,
+      input: z.object({}),
+      run: () => {
+        wrongCalls++;
+      },
+    });
+    const wf = workflow({ id: `checked-${id}`, run: first });
+    await start([wf, wrong]);
+
+    const { runId } = await client.triggerWorkflow(wf.id, wrong.id, {});
+    await Bun.sleep(300);
+
+    expect(wrongCalls).toBe(0);
+    expect(await readHistory(jsm, runId, 0)).toBeUndefined();
+    const info = await jsm.consumers.info(TASKS_STREAM, consumerNames.task(wrong.id));
+    expect(info.num_pending + info.num_ack_pending).toBe(0);
+  });
+
+  test("the worker ignores an unregistered client workflow plan", async () => {
+    const id = uid();
+    const first = task({
+      id: `plan-first-${id}`,
+      input: z.object({ value: z.number() }),
+      run: ({ value }) => ({ value: value + 1 }),
+    });
+    const registeredNext = task({
+      id: `plan-registered-${id}`,
+      input: z.object({ value: z.number() }),
+      run: ({ value }) => ({ value: value + 10 }),
+    });
+    let unregisteredCalls = 0;
+    const clientNext = task({
+      id: `plan-client-${id}`,
+      input: z.object({ value: z.number() }),
+      run: ({ value }) => {
+        unregisteredCalls++;
+        return { value: value + 100 };
+      },
+    });
+    const registered = workflow({ id: `plan-${id}`, run: first.then(registeredNext) });
+    const clientDefined = workflow({ id: registered.id, run: first.then(clientNext) });
+    await start([registered, first, registeredNext, clientNext]);
+
+    const { runId } = await client.trigger(clientDefined, { value: 1 });
+
+    expect(await waitForHistory(runId, 1)).toMatchObject({
+      status: "completed",
+      output: { value: 12 },
+      node: { taskId: registeredNext.id },
+    });
+    expect(unregisteredCalls).toBe(0);
+  });
+
   test("a step waits until a worker registers its task", async () => {
     const id = uid();
     const first = task({ id: `first-${id}`, input: z.object({}), run: () => ({ v: 1 }) });
@@ -224,6 +329,12 @@ describe("workflows", () => {
 });
 
 describe("tasks", () => {
+  test("invalid task ids throw", () => {
+    expect(() => task({ id: "a.b", input: z.object({}), run: () => {} })).toThrow(
+      /invalid task id/,
+    );
+  });
+
   test("the heartbeat keeps a short lease alive during CPU-heavy work", async () => {
     let calls = 0;
     const cpuHeavy = task({
@@ -521,14 +632,6 @@ describe("concurrency", () => {
     expect(() => new Worker({}, [{ task: t, concurrency: 0 }])).toThrow(/concurrency/);
     expect(() => new Worker({}, [{ task: t, concurrency: 1.5 }])).toThrow(/concurrency/);
   });
-
-  test("a workflow cannot set concurrency", () => {
-    const t = task({ id: `workflow-limit-task-${uid()}`, input: z.object({}), run: () => {} });
-    const wf = workflow({ id: `workflow-limit-${uid()}`, run: t });
-    const registration = { workflow: wf };
-    Object.assign(registration, { concurrency: 2 });
-    expect(() => new Worker({}, [registration])).toThrow(/workflow.*cannot set concurrency/);
-  });
 });
 
 describe("reaper", () => {
@@ -574,22 +677,32 @@ describe("reaper", () => {
     expect(info.num_pending + info.num_ack_pending).toBe(0);
   });
 
-  test("an exhausted workflow start is recorded under the workflow key, not step 0", async () => {
+  test("an exhausted first workflow task fails step 0 and the workflow", async () => {
     const id = uid();
-    const step = task({ id: `step-${id}`, input: z.object({}), run: () => {} });
+    const step = task({
+      id: `step-${id}`,
+      input: z.object({}),
+      retry: { maxAttempts: 2 },
+      run: () => {},
+    });
     const wf = workflow({ id: `wf-${id}`, run: step });
-    await start([wf]);
+    await start([wf, step]);
     await stopAll();
 
     const { runId } = await client.trigger(wf, {});
-    await exhaust(consumerNames.workflow(wf.id), 10);
-    await start([step]);
+    await exhaust(consumerNames.task(step.id), 2);
+    const other = task({ id: `other-${id}`, input: z.object({}), run: () => {} });
+    await start([other]);
 
-    expect(await waitForHistory(runId, "workflow")).toMatchObject({
+    expect(await waitForHistory(runId, 0)).toMatchObject({
       status: "failed",
       error: { name: "MaxDeliveriesExceeded" },
     });
-    expect(await readHistory(jsm, runId, 0)).toBeUndefined();
+    expect(await waitForEvent(runId, `${runId}:${wf.id}:workflow_failed`)).toMatchObject({
+      type: "workflow_failed",
+      workflowId: wf.id,
+      failedNodeId: `${runId}:0`,
+    });
   });
 });
 

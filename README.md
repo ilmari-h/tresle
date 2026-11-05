@@ -61,16 +61,19 @@ const client = await createClient({ servers: "nats://localhost:4222" });
 await client.trigger(ourWorkflow, { a: 1, b: 2 });
 ```
 
-A workflow can contain tasks and other workflows. Tresle checks each input and output boundary, then runs the flattened task sequence.
+A workflow can contain tasks and other workflows. Tresle checks each input and output boundary, then flattens the workflow into a task sequence. The worker registers the workflow definition, but it does not create a workflow consumer. The client sends a marked workflow-start message to the first task. The worker checks the workflow ID and first task against its registered definition before it runs the task. Later messages do not have the start marker, so a repeated first task does not restart the workflow.
+
+Every worker that registers the first task of a workflow must also register that workflow definition.
+Registering a root workflow includes its flattened child workflows. Register a child separately only when clients can trigger it directly. All worker processes that register the same workflow ID must use the same definition.
 
 ## JetStream layout
 
 | Object | Use |
 |---|---|
-| Stream `TRESLE_TASKS` | Work queue. Subjects `tresle.task.<id>` and `tresle.workflow.<id>`. |
-| Stream `TRESLE_HISTORY` | One record for each step on `tresle.history.<runId>.<step>`. A failed workflow start uses `<runId>.workflow`. |
+| Stream `TRESLE_TASKS` | Work queue for subjects `tresle.task.<id>`. |
+| Stream `TRESLE_HISTORY` | One record for each step on `tresle.history.<runId>.<step>`. |
 | Stream `TRESLE_ADVISORIES` | Work queue. Stores the `MAX_DELIVERIES` advisories of `TRESLE_TASKS`. |
-| Consumer `task_<id>`, `workflow_<id>` | One durable pull consumer for each registered item. |
+| Consumer `task_<id>` | One durable pull consumer for each registered task. |
 | Consumer `reaper` on `TRESLE_ADVISORIES` | Shared by all workers. |
 
 Delivery is at least once. The history write uses `Nats-Expected-Last-Subject-Sequence: 0`, so the first result for a step wins.
@@ -91,7 +94,7 @@ The NATS owner creates and tunes the streams. Tresle does not set replicas, limi
 Example for a cluster of 3 nodes:
 
 ```sh
-nats stream add TRESLE_TASKS --subjects 'tresle.task.>,tresle.workflow.>' \
+nats stream add TRESLE_TASKS --subjects 'tresle.task.>' \
   --retention work --storage file --replicas 3 --dupe-window 24h --defaults
 nats stream add TRESLE_HISTORY --subjects 'tresle.history.>' \
   --retention limits --storage file --replicas 3 --max-age 7d --dupe-window 24h --defaults

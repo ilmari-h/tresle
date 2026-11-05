@@ -10,14 +10,12 @@ pub const REAPER_CONSUMER: &str = "reaper";
 pub const HEADER_RUN_ID: &str = "Tresle-Run-Id";
 pub const HEADER_STEP: &str = "Tresle-Step";
 pub const HEADER_WORKFLOW_ID: &str = "Tresle-Workflow";
+pub const HEADER_WORKFLOW_START: &str = "Tresle-Workflow-Start";
 pub const HEADER_NODE: &str = "Tresle-Node";
 pub const HEADER_NEXT: &str = "Tresle-Next";
 
 pub fn task_subject(id: &str) -> String {
     format!("tresle.task.{id}")
-}
-pub fn workflow_subject(id: &str) -> String {
-    format!("tresle.workflow.{id}")
 }
 pub fn history_subject(run_id: &str, key: &str) -> String {
     format!("tresle.history.{run_id}.{key}")
@@ -27,9 +25,6 @@ pub fn event_subject(run_id: &str, event_id: &str) -> String {
 }
 pub fn task_consumer(id: &str) -> String {
     format!("task_{id}")
-}
-pub fn workflow_consumer(id: &str) -> String {
-    format!("workflow_{id}")
 }
 
 #[cfg(test)]
@@ -55,30 +50,19 @@ mod tests {
             serde_json::from_str(include_str!("../../../tests/fixtures/protocol.json")).unwrap();
         assert_eq!(task_subject(&fixture.task_id), fixture.subjects["task"]);
         assert_eq!(
-            workflow_subject(&fixture.workflow_id),
-            fixture.subjects["workflow"]
-        );
-        assert_eq!(
             history_subject(&fixture.run_id, &fixture.step.to_string()),
             fixture.subjects["history"]
         );
         assert_eq!(task_consumer(&fixture.task_id), fixture.consumers["task"]);
         assert_eq!(
-            workflow_consumer(&fixture.workflow_id),
-            fixture.consumers["workflow"]
-        );
-        assert_eq!(
             format!("{}:{}", fixture.run_id, fixture.step),
             fixture.message_ids["step"]
-        );
-        assert_eq!(
-            format!("{}:workflow", fixture.run_id),
-            fixture.message_ids["workflow"]
         );
         let headers = StepHeaders {
             run_id: fixture.run_id,
             step: fixture.step,
             workflow_id: Some(fixture.workflow_id),
+            workflow_start: false,
             node: None,
             next: vec![],
         }
@@ -87,6 +71,22 @@ mod tests {
         for (name, value) in fixture.headers {
             assert_eq!(headers.get(name.as_str()).unwrap().as_str(), value);
         }
+    }
+
+    #[test]
+    fn workflow_starts_have_an_explicit_marker() {
+        let headers = StepHeaders {
+            run_id: "run-1".into(),
+            step: 0,
+            workflow_id: Some("workflow-1".into()),
+            workflow_start: true,
+            node: None,
+            next: vec![],
+        }
+        .to_headers()
+        .unwrap();
+        assert_eq!(headers.get(HEADER_WORKFLOW_START).unwrap().as_str(), "true");
+        assert!(StepHeaders::read(Some(&headers)).unwrap().workflow_start);
     }
 }
 
@@ -109,6 +109,7 @@ pub struct StepHeaders {
     pub run_id: String,
     pub step: u32,
     pub workflow_id: Option<String>,
+    pub workflow_start: bool,
     pub node: Option<RunTaskNode>,
     pub next: Vec<RunTaskNode>,
 }
@@ -125,12 +126,14 @@ impl StepHeaders {
                 WorkerError::protocol("message has no valid Tresle-Run-Id or Tresle-Step header")
             })?;
         let workflow_id = header(headers, HEADER_WORKFLOW_ID).filter(|value| !value.is_empty());
+        let workflow_start = header(headers, HEADER_WORKFLOW_START).as_deref() == Some("true");
         let node = parse_header(headers, HEADER_NODE)?;
         let next = parse_header(headers, HEADER_NEXT)?.unwrap_or_default();
         Ok(Self {
             run_id,
             step,
             workflow_id,
+            workflow_start,
             node,
             next,
         })
@@ -142,6 +145,9 @@ impl StepHeaders {
         headers.insert(HEADER_STEP, self.step.to_string().as_str());
         if let Some(value) = &self.workflow_id {
             headers.insert(HEADER_WORKFLOW_ID, value.as_str());
+        }
+        if self.workflow_start {
+            headers.insert(HEADER_WORKFLOW_START, "true");
         }
         if let Some(value) = &self.node {
             let json = serde_json::to_string(value).map_err(WorkerError::protocol)?;

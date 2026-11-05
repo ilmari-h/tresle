@@ -47,8 +47,13 @@ export interface Client {
   ): Promise<TriggerResult>;
   /** Triggers a task by ID without local schema validation. */
   triggerTask(id: string, input: unknown, opts?: TriggerOptions): Promise<TriggerResult>;
-  /** Triggers a workflow by ID without local schema validation. */
-  triggerWorkflow(id: string, input: unknown, opts?: TriggerOptions): Promise<TriggerResult>;
+  /** Triggers a registered workflow by ID and first task ID without local schema validation. */
+  triggerWorkflow(
+    workflowId: string,
+    firstTaskId: string,
+    input: unknown,
+    opts?: TriggerOptions,
+  ): Promise<TriggerResult>;
   getHistory(runId: string, key: HistoryKey): Promise<HistoryRecord | undefined>;
   close(): Promise<void>;
 }
@@ -75,9 +80,9 @@ export function fromConnection(
   return {
     connection: nc,
     trigger: (target, input, triggerOpts) => trigger(js, target, input, triggerOpts),
-    triggerTask: (id, input, triggerOpts) => triggerById(js, "task", id, input, triggerOpts),
-    triggerWorkflow: (id, input, triggerOpts) =>
-      triggerById(js, "workflow", id, input, triggerOpts),
+    triggerTask: (id, input, triggerOpts) => triggerTaskById(js, id, input, triggerOpts),
+    triggerWorkflow: (workflowId, firstTaskId, input, triggerOpts) =>
+      triggerWorkflowById(js, workflowId, firstTaskId, input, triggerOpts),
     getHistory: async (runId, key) => readHistory(await manager(), runId, key),
     close: async () => {
       if (opts.ownsConnection) await nc.drain();
@@ -85,34 +90,44 @@ export function fromConnection(
   };
 }
 
-async function triggerById(
+async function triggerWorkflowById(
   js: JetStreamClient,
-  kind: "task" | "workflow",
+  workflowId: string,
+  firstTaskId: string,
+  input: unknown,
+  opts: TriggerOptions = {},
+): Promise<TriggerResult> {
+  const runId = opts.runId ?? nuid.next();
+  assertValidRunId(runId);
+  assertTriggerId("workflow", workflowId);
+  assertTriggerId("task", firstTaskId);
+  return publishWorkflowStart(js, workflowId, firstTaskId, input, runId);
+}
+
+function assertTriggerId(kind: "task" | "workflow", id: string): void {
+  if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(id)) {
+    throw new Error(`invalid ${kind} id "${id}": use only letters, digits, "_" and "-"`);
+  }
+}
+
+async function triggerTaskById(
+  js: JetStreamClient,
   id: string,
   input: unknown,
   opts: TriggerOptions = {},
 ): Promise<TriggerResult> {
   const runId = opts.runId ?? nuid.next();
   assertValidRunId(runId);
-  // Keep task and workflow IDs on the same public character set as definitions.
-  if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(id)) {
-    throw new Error(`invalid ${kind} id "${id}": use only letters, digits, "_" and "-"`);
-  }
-  const ack =
-    kind === "task"
-      ? await js.publish(subjects.task(id), encodeJson({ input }), {
-          msgID: msgIds.step(runId, 0),
-          headers: makeHeaders({
-            runId,
-            step: 0,
-            node: { nodeId: `${runId}:0`, step: 0, taskId: id },
-            next: [],
-          }),
-        })
-      : await js.publish(subjects.workflow(id), encodeJson({ input }), {
-          msgID: msgIds.workflow(runId),
-          headers: makeHeaders({ runId, step: 0, workflowId: id, next: [] }),
-        });
+  assertTriggerId("task", id);
+  const ack = await js.publish(subjects.task(id), encodeJson({ input }), {
+    msgID: msgIds.step(runId, 0),
+    headers: makeHeaders({
+      runId,
+      step: 0,
+      node: { nodeId: `${runId}:0`, step: 0, taskId: id },
+      next: [],
+    }),
+  });
   return { runId, enqueued: !ack.duplicate };
 }
 
@@ -128,20 +143,39 @@ async function trigger(
   if (!first) throw new Error(`workflow "${target.id}" has no steps`);
   await validateInput(first.id, first.input, input);
 
-  const ack =
-    target.kind === "task"
-      ? await js.publish(subjects.task(target.id), encodeJson({ input }), {
-          msgID: msgIds.step(runId, 0),
-          headers: makeHeaders({
-            runId,
-            step: 0,
-            node: { nodeId: `${runId}:0`, step: 0, taskId: target.id },
-            next: [],
-          }),
-        })
-      : await js.publish(subjects.workflow(target.id), encodeJson({ input }), {
-          msgID: msgIds.workflow(runId),
-          headers: makeHeaders({ runId, step: 0, workflowId: target.id, next: [] }),
-        });
+  if (target.kind === "task") {
+    const ack = await js.publish(subjects.task(target.id), encodeJson({ input }), {
+      msgID: msgIds.step(runId, 0),
+      headers: makeHeaders({
+        runId,
+        step: 0,
+        node: { nodeId: `${runId}:0`, step: 0, taskId: target.id },
+        next: [],
+      }),
+    });
+    return { runId, enqueued: !ack.duplicate };
+  }
+
+  return publishWorkflowStart(js, target.id, first.id, input, runId);
+}
+
+async function publishWorkflowStart(
+  js: JetStreamClient,
+  workflowId: string,
+  firstTaskId: string,
+  input: unknown,
+  runId: string,
+): Promise<TriggerResult> {
+  const ack = await js.publish(subjects.task(firstTaskId), encodeJson({ input }), {
+    msgID: msgIds.step(runId, 0),
+    headers: makeHeaders({
+      runId,
+      step: 0,
+      workflowId,
+      workflowStart: true,
+      node: { nodeId: `${runId}:0`, step: 0, taskId: firstTaskId },
+      next: [],
+    }),
+  });
   return { runId, enqueued: !ack.duplicate };
 }

@@ -81,8 +81,6 @@ type RunState =
   | { terminal: true; outcome: "completed" | "failed"; at: HistoryKey; record: HistoryRecord };
 
 async function runState(runId: string): Promise<RunState> {
-  const start = await readHistory(jsm, runId, "workflow");
-  if (start) return { terminal: true, outcome: "failed", at: "workflow", record: start };
   for (const step of [0, 1, 2]) {
     const rec = await readHistory(jsm, runId, step);
     if (!rec) return { terminal: false, reason: `no record for step ${step}` };
@@ -120,9 +118,9 @@ async function runStress(composition: StressComposition): Promise<void> {
       ),
     );
     workers.push(
-      await startWorker("w-front", (t) => [t.add, t.double], prefix, stats, composition),
+      await startWorker("w-front", (t) => [t.wf, t.add, t.double], prefix, stats, composition),
     );
-    workers.push(await startWorker("w-back", (t) => [t.wf, t.finish], prefix, stats, composition));
+    workers.push(await startWorker("w-back", (t) => [t.finish], prefix, stats, composition));
 
     for (let i = 0; i < CLIENTS; i++) clients.push(await createClient({ servers }));
     const wf = makeTasks(prefix, "client", stats, { composition }).wf;
@@ -227,7 +225,6 @@ async function runStress(composition: StressComposition): Promise<void> {
 
     // Nothing is left in the queues.
     for (const name of [
-      consumerNames.workflow(`${prefix}-wf`),
       consumerNames.task(`${prefix}-add`),
       consumerNames.task(`${prefix}-double`),
       consumerNames.task(`${prefix}-finish`),

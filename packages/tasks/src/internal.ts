@@ -17,29 +17,27 @@ export const Header = {
   RunId: "Tresle-Run-Id",
   Step: "Tresle-Step",
   WorkflowId: "Tresle-Workflow",
+  WorkflowStart: "Tresle-Workflow-Start",
   Node: "Tresle-Node",
   Next: "Tresle-Next",
 } as const;
 
 export const subjects = {
   task: (taskId: string) => `tresle.task.${taskId}`,
-  workflow: (workflowId: string) => `tresle.workflow.${workflowId}`,
   history: (runId: string, key: HistoryKey) => `tresle.history.${runId}.${key}`,
   event: (runId: string, eventId: string) => `tresle.history.${runId}.event.${eventId}`,
   maxDeliveriesAdvisory: `$JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES.${TASKS_STREAM}.*`,
 };
 
-/** A step index, or "workflow" for the start message of a workflow run. */
-export type HistoryKey = number | "workflow";
+/** A task step index. */
+export type HistoryKey = number;
 
 export const consumerNames = {
   task: (taskId: string) => `task_${taskId}`,
-  workflow: (workflowId: string) => `workflow_${workflowId}`,
 };
 
 // TODO: What happens when steps change order? We should do migrations and probably versioned workflows.
 export const msgIds = {
-  workflow: (runId: string) => `${runId}:workflow`,
   step: (runId: string, step: number) => `${runId}:${step}`,
 };
 
@@ -55,7 +53,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 export const DEFAULT_STREAMS: readonly StreamConfig[] = [
   {
     name: TASKS_STREAM,
-    subjects: ["tresle.task.>", "tresle.workflow.>"],
+    subjects: ["tresle.task.>"],
     retention: RetentionPolicy.Workqueue,
     storage: StorageType.File,
     duplicate_window: nanos(DAY_MS),
@@ -144,6 +142,7 @@ export interface StepHeaders {
   runId: string;
   step: number;
   workflowId?: string;
+  workflowStart?: boolean;
   node?: RunTaskNode;
   next: RunTaskNode[];
 }
@@ -181,6 +180,7 @@ export function makeHeaders(h: StepHeaders): MsgHdrs {
   hdrs.set(Header.RunId, h.runId);
   hdrs.set(Header.Step, String(h.step));
   if (h.workflowId) hdrs.set(Header.WorkflowId, h.workflowId);
+  if (h.workflowStart) hdrs.set(Header.WorkflowStart, "true");
   if (h.node) hdrs.set(Header.Node, JSON.stringify(h.node));
   if (h.next.length > 0) hdrs.set(Header.Next, JSON.stringify(h.next));
   return hdrs;
@@ -193,9 +193,10 @@ export function readHeaders(hdrs: MsgHdrs | undefined): StepHeaders {
     throw new Error(`message has no valid ${Header.RunId} or ${Header.Step} header`);
   }
   const workflowId = hdrs?.get(Header.WorkflowId) || undefined;
+  const workflowStart = hdrs?.get(Header.WorkflowStart) === "true";
   const node = parseHeaderJson<RunTaskNode>(hdrs?.get(Header.Node), Header.Node);
   const next = parseHeaderJson<RunTaskNode[]>(hdrs?.get(Header.Next), Header.Next) ?? [];
-  return { runId, step, workflowId, node, next };
+  return { runId, step, workflowId, workflowStart, node, next };
 }
 
 function parseHeaderJson<T>(value: string | undefined, name: string): T | undefined {

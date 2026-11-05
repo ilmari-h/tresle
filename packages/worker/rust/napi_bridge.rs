@@ -108,12 +108,16 @@ pub async fn start_worker(
     let mut native = Vec::with_capacity(registrations.tasks.len() + registrations.workflows.len());
     for task in registrations.tasks {
         let handler = js_handler(dispatch.clone(), cancel.clone());
-        let item = worker::raw_task(task.id, task.retry, task.timeout_ms, handler);
-        native.push(worker::raw_registration(item, task.concurrency));
+        native.push(worker::raw_task(
+            task.id,
+            task.retry,
+            task.timeout_ms,
+            handler,
+            task.concurrency,
+        ));
     }
     for workflow in registrations.workflows {
-        let item = worker::raw_workflow(workflow.id, workflow.steps);
-        native.push(worker::raw_registration(item, 1));
+        native.push(worker::raw_workflow(workflow.id, workflow.steps));
     }
     let running = Worker::from_parts(config, native, log_sink)
         .start()

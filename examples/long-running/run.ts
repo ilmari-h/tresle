@@ -16,7 +16,7 @@ const servers = process.env.NATS_URL ?? "nats://localhost:4222";
 const adminUrl = process.env.ADMIN_URL ?? "http://localhost:3000";
 
 const registrations: Registrable[] = [
-  // Workflow entry point.
+  // Root workflow definition.
   { workflow: ideate },
 
   // scrape-sources tasks.

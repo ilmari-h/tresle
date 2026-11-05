@@ -101,20 +101,10 @@ export class Worker {
   ) {
     const byKey = new Map<string, Registration>();
     for (const registration of registrations) {
-      let item: AnyTask | AnyWorkflow;
-      let concurrency: number;
-      if (registration.task !== undefined) {
-        item = registration.task;
-        concurrency = registration.concurrency ?? DEFAULT_CONCURRENCY;
-      } else if (registration.workflow !== undefined) {
-        item = registration.workflow;
-        concurrency = 1;
-        if ("concurrency" in registration) {
-          throw new Error(`workflow "${item.id}" cannot set concurrency`);
-        }
-      } else {
-        throw new Error("a registration must contain a task or workflow");
-      }
+      const item = registration.task ?? registration.workflow;
+      if (!item) throw new Error("a registration must contain a task or workflow");
+      const concurrency =
+        item.kind === "task" ? (registration.concurrency ?? DEFAULT_CONCURRENCY) : 1;
       if (!Number.isInteger(concurrency) || concurrency < 1) {
         throw new Error(`concurrency must be an integer >= 1, got ${concurrency}`);
       }

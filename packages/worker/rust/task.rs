@@ -80,8 +80,10 @@ where
 
     pub fn registration(self, concurrency: usize) -> Registration {
         Registration {
-            item: RegistrationItem::Task(self.erased),
-            concurrency,
+            item: RegistrationItem::Task {
+                task: self.erased,
+                concurrency,
+            },
         }
     }
 
@@ -158,14 +160,16 @@ impl<I, O> Workflow<I, O> {
                 id: self.id,
                 steps: self.steps,
             },
-            concurrency: 1,
         }
     }
 }
 
 #[doc(hidden)]
 pub(crate) enum RegistrationItem {
-    Task(ErasedTask),
+    Task {
+        task: ErasedTask,
+        concurrency: usize,
+    },
     Workflow {
         id: String,
         steps: Vec<WorkflowStep>,
@@ -174,5 +178,4 @@ pub(crate) enum RegistrationItem {
 
 pub struct Registration {
     pub(crate) item: RegistrationItem,
-    pub(crate) concurrency: usize,
 }

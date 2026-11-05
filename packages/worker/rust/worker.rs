@@ -23,7 +23,6 @@ use tokio::{sync::Mutex, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 
 const PULL_EXPIRES: Duration = Duration::from_secs(2);
-const WORKFLOW_MAX_DELIVER: i64 = 10;
 const REAPER_MAX_DELIVER: i64 = 20;
 const REAPER_RETRY_DELAY: Duration = Duration::from_secs(5);
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -76,6 +75,18 @@ impl Worker {
     pub async fn start(self) -> Result<RunningWorker, WorkerError> {
         self.config.validate().map_err(WorkerError::Config)?;
         validate_registrations(&self.registrations)?;
+        let mut task_registrations = Vec::new();
+        let mut workflows = HashMap::new();
+        for registration in self.registrations {
+            match registration.item {
+                RegistrationItem::Task { task, concurrency } => {
+                    task_registrations.push((task, concurrency));
+                }
+                RegistrationItem::Workflow { id, steps } => {
+                    workflows.insert(id, steps);
+                }
+            }
+        }
         let client = connect(&self.config).await?;
         let context = jetstream::new(client.clone());
         if let Err(error) = ensure_streams(&context, self.config.stream_mode()).await {
@@ -87,67 +98,42 @@ impl Worker {
             client: client.clone(),
             context,
             config: self.config,
+            workflows,
             stop: CancellationToken::new(),
             log: self.log,
         });
         let mut loops = Vec::new();
         setup_reaper(&engine, &mut loops).await?;
 
-        let mut summary = Vec::new();
-        for registration in self.registrations {
-            match registration.item {
-                RegistrationItem::Task(task) => {
-                    let name = protocol::task_consumer(&task.id);
-                    let consumer = upsert_consumer(
-                        &engine,
-                        TASKS_STREAM,
-                        &name,
-                        Some(protocol::task_subject(&task.id)),
-                        task.retry.max_attempts as i64,
-                    )
-                    .await?;
-                    summary.push(format!("task:{} x{}", task.id, registration.concurrency));
-                    for _ in 0..registration.concurrency {
-                        let engine = engine.clone();
+        let mut summary = engine
+            .workflows
+            .keys()
+            .map(|id| format!("workflow:{id}"))
+            .collect::<Vec<_>>();
+        summary.sort();
+        for (task, concurrency) in task_registrations {
+            let name = protocol::task_consumer(&task.id);
+            let consumer = upsert_consumer(
+                &engine,
+                TASKS_STREAM,
+                &name,
+                Some(protocol::task_subject(&task.id)),
+                task.retry.max_attempts as i64,
+            )
+            .await?;
+            summary.push(format!("task:{} x{concurrency}", task.id));
+            for _ in 0..concurrency {
+                let engine = engine.clone();
+                let task = task.clone();
+                let consumer = consumer.clone();
+                let name = name.clone();
+                loops.push(tokio::spawn(async move {
+                    pull_loop(engine, name, consumer, move |engine, message| {
                         let task = task.clone();
-                        let consumer = consumer.clone();
-                        let name = name.clone();
-                        loops.push(tokio::spawn(async move {
-                            pull_loop(engine, name, consumer, move |engine, message| {
-                                let task = task.clone();
-                                async move { execute_task(engine, task, message).await }
-                            })
-                            .await;
-                        }));
-                    }
-                }
-                RegistrationItem::Workflow { id, steps } => {
-                    let name = protocol::workflow_consumer(&id);
-                    let consumer = upsert_consumer(
-                        &engine,
-                        TASKS_STREAM,
-                        &name,
-                        Some(protocol::workflow_subject(&id)),
-                        WORKFLOW_MAX_DELIVER,
-                    )
-                    .await?;
-                    summary.push(format!("workflow:{id} x{}", registration.concurrency));
-                    for _ in 0..registration.concurrency {
-                        let engine = engine.clone();
-                        let id = id.clone();
-                        let steps = steps.clone();
-                        let consumer = consumer.clone();
-                        let name = name.clone();
-                        loops.push(tokio::spawn(async move {
-                            pull_loop(engine, name, consumer, move |engine, message| {
-                                let id = id.clone();
-                                let steps = steps.clone();
-                                async move { execute_workflow(engine, id, steps, message).await }
-                            })
-                            .await;
-                        }));
-                    }
-                }
+                        async move { execute_task(engine, task, message).await }
+                    })
+                    .await;
+                }));
             }
         }
 
@@ -197,6 +183,7 @@ struct Engine {
     client: async_nats::Client,
     context: jetstream::Context,
     config: WorkerConfig,
+    workflows: HashMap<String, Vec<WorkflowStep>>,
     stop: CancellationToken,
     log: LogSink,
 }
@@ -224,13 +211,13 @@ fn validate_registrations(registrations: &[Registration]) -> Result<(), WorkerEr
     }
     let mut seen = HashMap::<String, &'static str>::new();
     for registration in registrations {
-        if registration.concurrency == 0 {
-            return Err(WorkerError::Registration(
-                "concurrency must be an integer >= 1, got 0".into(),
-            ));
-        }
         let (kind, id) = match &registration.item {
-            RegistrationItem::Task(task) => {
+            RegistrationItem::Task { task, concurrency } => {
+                if *concurrency == 0 {
+                    return Err(WorkerError::Registration(
+                        "concurrency must be an integer >= 1, got 0".into(),
+                    ));
+                }
                 if task.retry.max_attempts == 0 {
                     return Err(WorkerError::Registration(format!(
                         "task \"{}\": retry.maxAttempts must be at least 1",
@@ -295,7 +282,7 @@ async fn ensure_streams(context: &jetstream::Context, mode: StreamMode) -> Resul
     let configs = [
         StreamConfig {
             name: TASKS_STREAM.into(),
-            subjects: vec!["tresle.task.>".into(), "tresle.workflow.>".into()],
+            subjects: vec!["tresle.task.>".into()],
             retention: RetentionPolicy::WorkQueue,
             storage: StorageType::File,
             duplicate_window: DAY,
@@ -489,7 +476,7 @@ async fn execute_task(
     task: crate::task::ErasedTask,
     message: jetstream::Message,
 ) -> Result<(), WorkerError> {
-    let headers = match StepHeaders::read(message.headers.as_ref()) {
+    let mut headers = match StepHeaders::read(message.headers.as_ref()) {
         Ok(headers) => headers,
         Err(error) => {
             engine.error(format!("dropping message {}: {error}", message.subject));
@@ -500,11 +487,104 @@ async fn execute_task(
             return Ok(());
         }
     };
+    if headers.workflow_start {
+        let invalid = if headers.workflow_id.is_none() {
+            Some("a workflow start has no workflow id".to_string())
+        } else if headers.step != 0 {
+            Some("a workflow start must use step 0".to_string())
+        } else if !headers.next.is_empty() {
+            Some("a workflow start cannot contain a client-defined task plan".to_string())
+        } else if headers.node.as_ref().map(|node| node.task_id.as_str()) != Some(task.id.as_str())
+        {
+            Some(format!(
+                "workflow start metadata does not match task \"{}\"",
+                task.id
+            ))
+        } else {
+            None
+        };
+        if let Some(error) = invalid {
+            engine.error(format!("dropping message {}: {error}", message.subject));
+            message
+                .ack_with(AckKind::Term)
+                .await
+                .map_err(WorkerError::nats)?;
+            return Ok(());
+        }
+
+        let workflow_id = headers.workflow_id.as_ref().expect("validated above");
+        let Some(steps) = engine.workflows.get(workflow_id) else {
+            engine.warn(format!(
+                "worker cannot expand workflow \"{workflow_id}\" for task \"{}\"; requeuing",
+                task.id
+            ));
+            message
+                .ack_with(AckKind::Nak(Some(Duration::from_secs(1))))
+                .await
+                .map_err(WorkerError::nats)?;
+            return Ok(());
+        };
+        let Some(first) = steps.first() else {
+            return Err(WorkerError::Registration(format!(
+                "workflow \"{workflow_id}\" has no tasks"
+            )));
+        };
+        if first.task_id != task.id {
+            engine.error(format!(
+                "dropping workflow \"{workflow_id}\" start: task \"{}\" is not its first task",
+                task.id
+            ));
+            message
+                .ack_with(AckKind::Term)
+                .await
+                .map_err(WorkerError::nats)?;
+            return Ok(());
+        }
+        let nodes = steps
+            .iter()
+            .enumerate()
+            .map(|(step, item)| RunTaskNode {
+                node_id: format!("{}:{step}", headers.run_id),
+                step: step as u32,
+                task_id: item.task_id.clone(),
+                parent_workflow_id: item.workflow_path.last().cloned(),
+                workflow_path: item.workflow_path.clone(),
+                parent_node_id: (step > 0).then(|| format!("{}:{}", headers.run_id, step - 1)),
+            })
+            .collect::<Vec<_>>();
+        headers.node = nodes.first().cloned();
+        headers.next = nodes.into_iter().skip(1).collect();
+    }
     let attempt = message.info().map_err(WorkerError::nats)?.delivered as u32;
     let prefix = format!(
         "[{} {}#{} attempt {}]",
         task.id, headers.run_id, headers.step, attempt
     );
+    let body: TaskMessage =
+        serde_json::from_slice(&message.payload).map_err(WorkerError::protocol)?;
+    if headers.workflow_start
+        && let Some(workflow_id) = &headers.workflow_id
+    {
+        append_event(
+            &engine,
+            json!({
+                "eventId": format!("{}:{workflow_id}:workflow_started", headers.run_id),
+                "type": "workflow_started",
+                "runId": headers.run_id,
+                "workflowId": workflow_id,
+                "workflowPath": [workflow_id],
+                "input": body.input,
+                "at": now()
+            }),
+        )
+        .await?;
+        if attempt == 1 {
+            engine.info(format!(
+                "[workflow {workflow_id} {}] started",
+                headers.run_id
+            ));
+        }
+    }
     if let Some(existing) =
         read_history(&engine, &headers.run_id, &headers.step.to_string()).await?
     {
@@ -519,8 +599,6 @@ async fn execute_task(
         return Ok(());
     }
 
-    let body: TaskMessage =
-        serde_json::from_slice(&message.payload).map_err(WorkerError::protocol)?;
     append_task_event(
         &engine,
         &headers,
@@ -626,58 +704,6 @@ async fn run_heartbeat(message: jetstream::Message, interval: Duration, done: Ca
     }
 }
 
-async fn execute_workflow(
-    engine: Arc<Engine>,
-    id: String,
-    steps: Vec<WorkflowStep>,
-    message: jetstream::Message,
-) -> Result<(), WorkerError> {
-    let headers = StepHeaders::read(message.headers.as_ref())?;
-    let body: TaskMessage =
-        serde_json::from_slice(&message.payload).map_err(WorkerError::protocol)?;
-    let nodes = steps
-        .iter()
-        .enumerate()
-        .map(|(step, item)| RunTaskNode {
-            node_id: format!("{}:{step}", headers.run_id),
-            step: step as u32,
-            task_id: item.task_id.clone(),
-            parent_workflow_id: item.workflow_path.last().cloned(),
-            workflow_path: item.workflow_path.clone(),
-            parent_node_id: (step > 0).then(|| format!("{}:{}", headers.run_id, step - 1)),
-        })
-        .collect::<Vec<_>>();
-    append_event(&engine, json!({
-        "eventId": format!("{}:{}:workflow_started", headers.run_id, id), "type": "workflow_started",
-        "runId": headers.run_id, "workflowId": id, "workflowPath": [id.clone()], "input": body.input, "at": now()
-    })).await?;
-    let Some((first, rest)) = nodes.split_first() else {
-        return Err(WorkerError::Registration(format!(
-            "workflow \"{id}\" has no tasks"
-        )));
-    };
-    publish_task(
-        &engine,
-        &first.task_id,
-        body.input,
-        StepHeaders {
-            run_id: headers.run_id.clone(),
-            step: 0,
-            workflow_id: Some(id.clone()),
-            node: Some(first.clone()),
-            next: rest.to_vec(),
-        },
-    )
-    .await?;
-    engine.info(format!(
-        "[workflow {id} {}] started, {} steps",
-        headers.run_id,
-        steps.len()
-    ));
-    message.double_ack().await.map_err(WorkerError::nats)?;
-    Ok(())
-}
-
 async fn enqueue_next(
     engine: &Engine,
     headers: &StepHeaders,
@@ -704,6 +730,7 @@ async fn enqueue_next(
             run_id: headers.run_id.clone(),
             step: next.step,
             workflow_id: headers.workflow_id.clone(),
+            workflow_start: false,
             node: Some(next.clone()),
             next: rest.to_vec(),
         },
@@ -832,7 +859,6 @@ async fn append_workflow_terminal(
 
 #[derive(Deserialize)]
 struct Advisory {
-    consumer: String,
     stream_seq: u64,
     deliveries: u32,
 }
@@ -843,7 +869,7 @@ async fn reap(engine: Arc<Engine>, message: jetstream::Message) -> Result<(), Wo
         let stream = engine.context.get_stream(TASKS_STREAM).await.map_err(WorkerError::nats)?;
         if let Ok(stored) = stream.get_raw_message(advisory.stream_seq).await {
             let headers = StepHeaders::read(Some(&stored.headers))?;
-            let key = if advisory.consumer.starts_with("workflow_") { "workflow".into() } else { headers.step.to_string() };
+            let key = headers.step.to_string();
             let record = json!({
                 "status": "failed", "error": ErrorInfo { name: "MaxDeliveriesExceeded".into(), message: format!("no result after {} deliveries", advisory.deliveries) },
                 "attempt": advisory.deliveries, "at": now(), "node": headers.node
@@ -903,23 +929,26 @@ pub(crate) fn raw_task(
     retry: crate::model::RetryPolicy,
     timeout_ms: Option<u64>,
     handler: crate::model::Handler,
-) -> RegistrationItem {
-    RegistrationItem::Task(crate::task::ErasedTask {
-        id,
-        retry,
-        timeout_ms,
-        handler,
-    })
+    concurrency: usize,
+) -> Registration {
+    Registration {
+        item: RegistrationItem::Task {
+            task: crate::task::ErasedTask {
+                id,
+                retry,
+                timeout_ms,
+                handler,
+            },
+            concurrency,
+        },
+    }
 }
 
 #[cfg(feature = "napi")]
-pub(crate) fn raw_workflow(id: String, steps: Vec<WorkflowStep>) -> RegistrationItem {
-    RegistrationItem::Workflow { id, steps }
-}
-
-#[cfg(feature = "napi")]
-pub(crate) fn raw_registration(item: RegistrationItem, concurrency: usize) -> Registration {
-    Registration { item, concurrency }
+pub(crate) fn raw_workflow(id: String, steps: Vec<WorkflowStep>) -> Registration {
+    Registration {
+        item: RegistrationItem::Workflow { id, steps },
+    }
 }
 
 #[cfg(test)]
