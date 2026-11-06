@@ -3,7 +3,7 @@ import type { HistoryRecord, RunTaskNode } from "@tresle/tasks";
 type FailedRecord = Extract<HistoryRecord, { status: "failed" }>;
 
 export type RunStatus = "running" | "completed" | "failed";
-/** "running" and "retrying" come from task events. The other values come from step results. */
+/** "running" and "retrying" come from task events. The other values come from terminal receipts. */
 export type TaskStatus = "running" | "retrying" | HistoryRecord["status"];
 
 export interface TaskView extends Pick<RunTaskNode, "nodeId" | "taskId" | "parentNodeId"> {

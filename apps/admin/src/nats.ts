@@ -6,7 +6,7 @@ import {
   type JetStreamManager,
 } from "@nats-io/jetstream";
 import { connect, type NodeConnectionOptions } from "@nats-io/transport-node";
-import { HISTORY_STREAM, type ExecutionEvent, type HistoryRecord } from "@tresle/tasks/internal";
+import { HISTORY_STREAM, type ExecutionEvent, type ResultReceipt } from "@tresle/tasks/internal";
 
 /** Fetch wait for one read. A read asks only for messages that the stream already has. */
 const FETCH_EXPIRES_MS = 1_000;
@@ -19,11 +19,11 @@ export interface JetStream {
 /**
  * One message from the history stream.
  * `value` is an event (task started, task retrying, workflow started, completed, failed),
- * or a step result (a `HistoryRecord`, which has no `type` field).
+ * or a terminal result receipt, which has no `type` field.
  */
 export interface HistoryMessage {
   runId: string;
-  value: ExecutionEvent | HistoryRecord;
+  value: ExecutionEvent | ResultReceipt;
 }
 
 /** Connects to NATS and returns the JetStream client and manager. */

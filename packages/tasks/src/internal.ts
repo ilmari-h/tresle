@@ -10,6 +10,7 @@ import { headers as natsHeaders, nanos, type MsgHdrs } from "@nats-io/transport-
 
 export const TASKS_STREAM = "TRESLE_TASKS";
 export const HISTORY_STREAM = "TRESLE_HISTORY";
+export const RESULTS_STREAM = "TRESLE_RESULTS";
 export const ADVISORIES_STREAM = "TRESLE_ADVISORIES";
 export const REAPER_CONSUMER = "reaper";
 
@@ -25,12 +26,18 @@ export const Header = {
 export const subjects = {
   task: (taskId: string) => `tresle.task.${taskId}`,
   history: (runId: string, key: HistoryKey) => `tresle.history.${runId}.${key}`,
+  result: (key: ResultKey) => `tresle.result.${key.runId}.${key.executionId}`,
   event: (runId: string, eventId: string) => `tresle.history.${runId}.event.${eventId}`,
   maxDeliveriesAdvisory: `$JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES.${TASKS_STREAM}.*`,
 };
 
 /** A task step index. */
 export type HistoryKey = number;
+
+export interface ResultKey {
+  runId: string;
+  executionId: string;
+}
 
 export const consumerNames = {
   task: (taskId: string) => `task_${taskId}`,
@@ -64,6 +71,14 @@ export const DEFAULT_STREAMS: readonly StreamConfig[] = [
     retention: RetentionPolicy.Limits,
     storage: StorageType.File,
     max_age: nanos(7 * DAY_MS),
+    duplicate_window: nanos(DAY_MS),
+  },
+  {
+    name: RESULTS_STREAM,
+    subjects: ["tresle.result.>"],
+    retention: RetentionPolicy.Limits,
+    storage: StorageType.File,
+    max_age: nanos(8 * DAY_MS),
     duplicate_window: nanos(DAY_MS),
   },
   {
@@ -215,25 +230,61 @@ export function encodeJson(value: unknown): Uint8Array {
   return encoder.encode(JSON.stringify(value ?? null));
 }
 
-export type HistoryRecord =
-  | { status: "completed"; output: unknown; attempt: number; at: string; node?: RunTaskNode }
+export type TaskResult =
+  | {
+      status: "completed";
+      input?: unknown;
+      output: unknown;
+      attempt: number;
+      at: string;
+      node?: RunTaskNode;
+    }
   | {
       status: "failed";
+      input?: unknown;
       error: { name: string; message: string };
       attempt: number;
       at: string;
       node?: RunTaskNode;
     };
 
+export type HistoryRecord = TaskResult;
+
+export interface ResultReceipt {
+  status: TaskResult["status"];
+  resultKey: ResultKey;
+  attempt: number;
+  at: string;
+  node?: RunTaskNode;
+}
+
+export async function readReceipt(
+  jsm: JetStreamManager,
+  runId: string,
+  key: HistoryKey,
+): Promise<ResultReceipt | undefined> {
+  const stored = await jsm.streams.getMessage(HISTORY_STREAM, {
+    last_by_subj: subjects.history(runId, key),
+  });
+  return stored ? stored.json<ResultReceipt>() : undefined;
+}
+
+export async function readResult(
+  jsm: JetStreamManager,
+  key: ResultKey,
+): Promise<TaskResult | undefined> {
+  const stored = await jsm.streams.getMessage(RESULTS_STREAM, {
+    last_by_subj: subjects.result(key),
+  });
+  return stored ? stored.json<TaskResult>() : undefined;
+}
+
 export async function readHistory(
   jsm: JetStreamManager,
   runId: string,
   key: HistoryKey,
 ): Promise<HistoryRecord | undefined> {
-  const stored = await jsm.streams.getMessage(HISTORY_STREAM, {
-    last_by_subj: subjects.history(runId, key),
-  });
-  return stored ? stored.json<HistoryRecord>() : undefined;
+  return readResult(jsm, { runId, executionId: String(key) });
 }
 
 /**
@@ -248,7 +299,7 @@ export async function writeHistoryOnce(
   record: HistoryRecord,
 ): Promise<{ written: boolean; record: HistoryRecord }> {
   try {
-    await js.publish(subjects.history(runId, key), encodeJson(record), {
+    await js.publish(subjects.result({ runId, executionId: String(key) }), encodeJson(record), {
       expect: { lastSubjectSequence: 0 },
     });
     return { written: true, record };
@@ -259,6 +310,30 @@ export async function writeHistoryOnce(
     ) {
       const existing = await readHistory(jsm, runId, key);
       if (existing) return { written: false, record: existing };
+    }
+    throw err;
+  }
+}
+
+export async function writeReceiptOnce(
+  js: JetStreamClient,
+  jsm: JetStreamManager,
+  runId: string,
+  key: HistoryKey,
+  receipt: ResultReceipt,
+): Promise<{ written: boolean; receipt: ResultReceipt }> {
+  try {
+    await js.publish(subjects.history(runId, key), encodeJson(receipt), {
+      expect: { lastSubjectSequence: 0 },
+    });
+    return { written: true, receipt };
+  } catch (err) {
+    if (
+      err instanceof JetStreamApiError &&
+      err.code === JetStreamApiCodes.StreamWrongLastSequence
+    ) {
+      const existing = await readReceipt(jsm, runId, key);
+      if (existing) return { written: false, receipt: existing };
     }
     throw err;
   }

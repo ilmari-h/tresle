@@ -1,11 +1,13 @@
 use crate::{
     config::{AuthConfig, StreamMode, WorkerConfig},
     error::{ErrorInfo, TaskError, WorkerError},
+    history::{NatsHistoryStore, ResultReceipt, ResultStatus},
     model::TaskContext,
     protocol::{
-        self, ADVISORIES_STREAM, HISTORY_STREAM, REAPER_CONSUMER, RunTaskNode, StepHeaders,
-        TASKS_STREAM,
+        self, ADVISORIES_STREAM, HISTORY_STREAM, REAPER_CONSUMER, RESULTS_STREAM, RunTaskNode,
+        StepHeaders, TASKS_STREAM,
     },
+    result_store::{NatsResultsStore, ResultKey, ResultsStore, TaskOutcome, TaskResult},
     task::{Registration, RegistrationItem, WorkflowStep},
 };
 use async_nats::jetstream::{
@@ -94,9 +96,13 @@ impl Worker {
             return Err(error);
         }
 
+        let results_store = Arc::new(NatsResultsStore::new(context.clone()));
+        let history_store = NatsHistoryStore::new(context.clone());
         let engine = Arc::new(Engine {
             client: client.clone(),
             context,
+            results_store,
+            history_store,
             config: self.config,
             workflows,
             stop: CancellationToken::new(),
@@ -182,6 +188,8 @@ impl RunningWorker {
 struct Engine {
     client: async_nats::Client,
     context: jetstream::Context,
+    results_store: Arc<dyn ResultsStore>,
+    history_store: NatsHistoryStore,
     config: WorkerConfig,
     workflows: HashMap<String, Vec<WorkflowStep>>,
     stop: CancellationToken,
@@ -297,6 +305,15 @@ pub(crate) async fn ensure_streams(
             retention: RetentionPolicy::Limits,
             storage: StorageType::File,
             max_age: DAY * 7,
+            duplicate_window: DAY,
+            ..Default::default()
+        },
+        StreamConfig {
+            name: RESULTS_STREAM.into(),
+            subjects: vec!["tresle.result.>".into()],
+            retention: RetentionPolicy::Limits,
+            storage: StorageType::File,
+            max_age: DAY * 8,
             duplicate_window: DAY,
             ..Default::default()
         },
@@ -565,6 +582,10 @@ async fn execute_task(
     );
     let body: TaskMessage =
         serde_json::from_slice(&message.payload).map_err(WorkerError::protocol)?;
+    let heartbeat = MessageHeartbeat::start(
+        message.clone(),
+        Duration::from_millis(engine.config.ack_wait_ms / 3),
+    );
     if headers.workflow_start
         && let Some(workflow_id) = &headers.workflow_id
     {
@@ -576,7 +597,7 @@ async fn execute_task(
                 "runId": headers.run_id,
                 "workflowId": workflow_id,
                 "workflowPath": [workflow_id],
-                "input": body.input,
+                "input": body.input.clone(),
                 "at": now()
             }),
         )
@@ -588,16 +609,17 @@ async fn execute_task(
             ));
         }
     }
-    if let Some(existing) =
-        read_history(&engine, &headers.run_id, &headers.step.to_string()).await?
-    {
-        engine.info(format!(
-            "{prefix} already {}, skipping",
-            existing["status"].as_str().unwrap_or("recorded")
-        ));
-        if existing["status"] == "completed" {
-            enqueue_next(&engine, &headers, existing["output"].clone()).await?;
+    let result_key = ResultKey::for_step(headers.run_id.clone(), headers.step);
+    if let Some(existing) = find_committed_result(&engine, &result_key).await? {
+        let status = match &existing.outcome {
+            TaskOutcome::Completed { .. } => "completed",
+            TaskOutcome::Failed { .. } => "failed",
+        };
+        engine.info(format!("{prefix} already {status}, skipping"));
+        if let TaskOutcome::Completed { output } = existing.outcome {
+            enqueue_next(&engine, &headers, output).await?;
         }
+        heartbeat.stop().await;
         message.double_ack().await.map_err(WorkerError::nats)?;
         return Ok(());
     }
@@ -611,12 +633,6 @@ async fn execute_task(
     )
     .await?;
     let task_cancel = engine.stop.child_token();
-    let heartbeat_done = CancellationToken::new();
-    let heartbeat = tokio::spawn(run_heartbeat(
-        message.clone(),
-        Duration::from_millis(engine.config.ack_wait_ms / 3),
-        heartbeat_done.clone(),
-    ));
     let context = TaskContext {
         task_id: task.id.clone(),
         run_id: headers.run_id.clone(),
@@ -625,6 +641,7 @@ async fn execute_task(
         attempt,
         cancellation: task_cancel.clone(),
     };
+    let result_input = body.input.clone();
     let work = (task.handler)(body.input, context);
     let result = if let Some(timeout_ms) = task.timeout_ms {
         tokio::select! {
@@ -637,19 +654,22 @@ async fn execute_task(
     } else {
         work.await
     };
-    heartbeat_done.cancel();
-    let _ = heartbeat.await;
 
     match result {
         Ok(output) => {
             let node = headers.node.clone();
-            let record = json!({ "status": "completed", "output": output, "attempt": attempt, "at": now(), "node": node });
-            let stored =
-                write_history_once(&engine, &headers.run_id, &headers.step.to_string(), record)
-                    .await?;
-            if stored["status"] == "completed" {
-                enqueue_next(&engine, &headers, stored["output"].clone()).await?;
+            let result = TaskResult {
+                input: result_input,
+                outcome: TaskOutcome::Completed { output },
+                attempt,
+                at: now(),
+                node,
+            };
+            let stored = commit_result(&engine, &result_key, result).await?;
+            if let TaskOutcome::Completed { output } = stored.outcome {
+                enqueue_next(&engine, &headers, output).await?;
             }
+            heartbeat.stop().await;
             message.double_ack().await.map_err(WorkerError::nats)?;
         }
         Err(error) => {
@@ -660,6 +680,7 @@ async fn execute_task(
                     delay.as_millis()
                 ));
                 append_task_event(&engine, &headers, attempt, "task_retrying", None).await?;
+                heartbeat.stop().await;
                 message
                     .ack_with(AckKind::Nak(Some(delay)))
                     .await
@@ -667,12 +688,17 @@ async fn execute_task(
             } else {
                 engine.error(format!("{prefix} failed: {error}"));
                 let node = headers.node.clone();
-                let record = json!({ "status": "failed", "error": error.info, "attempt": attempt, "at": now(), "node": node });
-                let stored =
-                    write_history_once(&engine, &headers.run_id, &headers.step.to_string(), record)
-                        .await?;
-                if stored["status"] == "completed" {
-                    enqueue_next(&engine, &headers, stored["output"].clone()).await?;
+                let result = TaskResult {
+                    input: result_input,
+                    outcome: TaskOutcome::Failed { error: error.info },
+                    attempt,
+                    at: now(),
+                    node,
+                };
+                let stored = commit_result(&engine, &result_key, result).await?;
+                if let TaskOutcome::Completed { output } = stored.outcome {
+                    enqueue_next(&engine, &headers, output).await?;
+                    heartbeat.stop().await;
                     message.double_ack().await.map_err(WorkerError::nats)?;
                 } else {
                     if let Some(workflow_id) = &headers.workflow_id {
@@ -685,6 +711,7 @@ async fn execute_task(
                         )
                         .await?;
                     }
+                    heartbeat.stop().await;
                     message
                         .ack_with(AckKind::Term)
                         .await
@@ -694,6 +721,101 @@ async fn execute_task(
         }
     }
     Ok(())
+}
+
+async fn find_committed_result(
+    engine: &Engine,
+    key: &ResultKey,
+) -> Result<Option<TaskResult>, WorkerError> {
+    if let Some(receipt) = engine.history_store.get(key).await? {
+        return load_receipt_result(engine, &receipt).await.map(Some);
+    }
+    let Some(result) = engine.results_store.get(key).await? else {
+        return Ok(None);
+    };
+    let receipt = engine
+        .history_store
+        .put_if_absent(key, ResultReceipt::new(key.clone(), &result))
+        .await?;
+    if receipt.result_key == *key {
+        validate_receipt(&receipt, &result)?;
+        Ok(Some(result))
+    } else {
+        load_receipt_result(engine, &receipt).await.map(Some)
+    }
+}
+
+async fn commit_result(
+    engine: &Engine,
+    key: &ResultKey,
+    result: TaskResult,
+) -> Result<TaskResult, WorkerError> {
+    let stored = engine.results_store.put_if_absent(key, result).await?;
+    let receipt = engine
+        .history_store
+        .put_if_absent(key, ResultReceipt::new(key.clone(), &stored))
+        .await?;
+    if receipt.result_key == *key {
+        validate_receipt(&receipt, &stored)?;
+        Ok(stored)
+    } else {
+        load_receipt_result(engine, &receipt).await
+    }
+}
+
+async fn load_receipt_result(
+    engine: &Engine,
+    receipt: &ResultReceipt,
+) -> Result<TaskResult, WorkerError> {
+    let result = engine
+        .results_store
+        .get(&receipt.result_key)
+        .await?
+        .ok_or_else(|| WorkerError::protocol("this receipt has no result"))?;
+    validate_receipt(receipt, &result)?;
+    Ok(result)
+}
+
+fn validate_receipt(receipt: &ResultReceipt, result: &TaskResult) -> Result<(), WorkerError> {
+    let status = ResultStatus::from(&result.outcome);
+    if receipt.status != status {
+        return Err(WorkerError::protocol(
+            "the receipt status differs from the result status",
+        ));
+    }
+    Ok(())
+}
+
+struct MessageHeartbeat {
+    done: CancellationToken,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl MessageHeartbeat {
+    fn start(message: jetstream::Message, interval: Duration) -> Self {
+        let done = CancellationToken::new();
+        let handle = tokio::spawn(run_heartbeat(message, interval, done.clone()));
+        Self {
+            done,
+            handle: Some(handle),
+        }
+    }
+
+    async fn stop(mut self) {
+        self.done.cancel();
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.await;
+        }
+    }
+}
+
+impl Drop for MessageHeartbeat {
+    fn drop(&mut self) {
+        self.done.cancel();
+        if let Some(handle) = self.handle.take() {
+            handle.abort();
+        }
+    }
 }
 
 async fn run_heartbeat(message: jetstream::Message, interval: Duration, done: CancellationToken) {
@@ -763,48 +885,6 @@ async fn publish_task(
     Ok(())
 }
 
-async fn read_history(
-    engine: &Engine,
-    run_id: &str,
-    key: &str,
-) -> Result<Option<Value>, WorkerError> {
-    let stream = engine
-        .context
-        .get_stream(HISTORY_STREAM)
-        .await
-        .map_err(WorkerError::nats)?;
-    match stream
-        .get_last_raw_message_by_subject(&protocol::history_subject(run_id, key))
-        .await
-    {
-        Ok(message) => serde_json::from_slice(&message.payload)
-            .map(Some)
-            .map_err(WorkerError::protocol),
-        Err(_) => Ok(None),
-    }
-}
-
-async fn write_history_once(
-    engine: &Engine,
-    run_id: &str,
-    key: &str,
-    record: Value,
-) -> Result<Value, WorkerError> {
-    let subject = protocol::history_subject(run_id, key);
-    let payload = Bytes::from(serde_json::to_vec(&record).map_err(WorkerError::protocol)?);
-    let publish = PublishMessage::build()
-        .payload(payload)
-        .expected_last_subject_sequence(0);
-    if let Ok(ack) = engine.context.send_publish(subject, publish).await {
-        if ack.await.is_ok() {
-            return Ok(record);
-        }
-    }
-    read_history(engine, run_id, key)
-        .await?
-        .ok_or_else(|| WorkerError::protocol("history write failed and no winning record exists"))
-}
-
 async fn append_event(engine: &Engine, event: Value) -> Result<(), WorkerError> {
     let run_id = event["runId"]
         .as_str()
@@ -868,22 +948,57 @@ struct Advisory {
 
 async fn reap(engine: Arc<Engine>, message: jetstream::Message) -> Result<(), WorkerError> {
     let result: Result<(), WorkerError> = async {
-        let advisory: Advisory = serde_json::from_slice(&message.payload).map_err(WorkerError::protocol)?;
-        let stream = engine.context.get_stream(TASKS_STREAM).await.map_err(WorkerError::nats)?;
+        let advisory: Advisory =
+            serde_json::from_slice(&message.payload).map_err(WorkerError::protocol)?;
+        let stream = engine
+            .context
+            .get_stream(TASKS_STREAM)
+            .await
+            .map_err(WorkerError::nats)?;
         if let Ok(stored) = stream.get_raw_message(advisory.stream_seq).await {
             let headers = StepHeaders::read(Some(&stored.headers))?;
-            let key = headers.step.to_string();
-            let record = json!({
-                "status": "failed", "error": ErrorInfo { name: "MaxDeliveriesExceeded".into(), message: format!("no result after {} deliveries", advisory.deliveries) },
-                "attempt": advisory.deliveries, "at": now(), "node": headers.node
-            });
-            let _ = write_history_once(&engine, &headers.run_id, &key, record).await?;
-            if let Some(workflow_id) = &headers.workflow_id { append_workflow_terminal(&engine, &headers.run_id, workflow_id, "workflow_failed", headers.node.as_ref().map(|node| node.node_id.as_str())).await?; }
-            stream.delete_message(advisory.stream_seq).await.map_err(WorkerError::nats)?;
+            let body: TaskMessage =
+                serde_json::from_slice(&stored.payload).map_err(WorkerError::protocol)?;
+            let key = ResultKey::for_step(headers.run_id.clone(), headers.step);
+            let result = TaskResult {
+                input: body.input,
+                outcome: TaskOutcome::Failed {
+                    error: ErrorInfo {
+                        name: "MaxDeliveriesExceeded".into(),
+                        message: format!("no result after {} deliveries", advisory.deliveries),
+                    },
+                },
+                attempt: advisory.deliveries,
+                at: now(),
+                node: headers.node.clone(),
+            };
+            let stored_result = commit_result(&engine, &key, result).await?;
+            match stored_result.outcome {
+                TaskOutcome::Completed { output } => {
+                    enqueue_next(&engine, &headers, output).await?;
+                }
+                TaskOutcome::Failed { .. } => {
+                    if let Some(workflow_id) = &headers.workflow_id {
+                        append_workflow_terminal(
+                            &engine,
+                            &headers.run_id,
+                            workflow_id,
+                            "workflow_failed",
+                            headers.node.as_ref().map(|node| node.node_id.as_str()),
+                        )
+                        .await?;
+                    }
+                }
+            }
+            stream
+                .delete_message(advisory.stream_seq)
+                .await
+                .map_err(WorkerError::nats)?;
         }
         message.double_ack().await.map_err(WorkerError::nats)?;
         Ok(())
-    }.await;
+    }
+    .await;
     if let Err(error) = result {
         engine.error(format!(
             "reaper: could not handle advisory, retrying: {error}"
@@ -897,33 +1012,8 @@ async fn reap(engine: Arc<Engine>, message: jetstream::Message) -> Result<(), Wo
 }
 
 fn now() -> String {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| chrono_free_iso(duration.as_secs()))
-        .unwrap_or_else(|_| "1970-01-01T00:00:00.000Z".into())
-}
-
-fn chrono_free_iso(seconds: u64) -> String {
-    // RFC 3339 dates are part of the public record. This small conversion avoids a full date dependency.
-    const DAYS_TO_1970: i64 = 719_468;
-    let days = (seconds / 86_400) as i64;
-    let z = days + DAYS_TO_1970;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let mut year = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = mp + if mp < 10 { 3 } else { -9 };
-    year += i64::from(month <= 2);
-    let day_seconds = seconds % 86_400;
-    format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.000Z",
-        day_seconds / 3_600,
-        day_seconds % 3_600 / 60,
-        day_seconds % 60
-    )
+    let timestamp: chrono::DateTime<chrono::Utc> = std::time::SystemTime::now().into();
+    timestamp.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
 #[cfg(feature = "napi")]
@@ -951,16 +1041,5 @@ pub(crate) fn raw_task(
 pub(crate) fn raw_workflow(id: String, steps: Vec<WorkflowStep>) -> Registration {
     Registration {
         item: RegistrationItem::Workflow { id, steps },
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn timestamp_conversion() {
-        assert_eq!(chrono_free_iso(0), "1970-01-01T00:00:00.000Z");
-        assert_eq!(chrono_free_iso(1_700_000_000), "2023-11-14T22:13:20.000Z");
     }
 }

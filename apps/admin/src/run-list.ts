@@ -14,7 +14,7 @@ export async function loadRunList(js: JetStream): Promise<RunSummary[]> {
 
   for await (const { runId, value } of readHistory(js.client, state.messages)) {
     if (!("type" in value)) {
-      // A step result. Only results that have a node belong to a run graph.
+      // A terminal receipt. Only receipts that have a node belong to a run graph.
       if (value.node) statusesOf(taskStatuses, runId).set(value.node.nodeId, value.status);
       continue;
     }
@@ -40,7 +40,7 @@ export async function loadRunList(js: JetStream): Promise<RunSummary[]> {
       }
       case "task_started":
       case "task_retrying": {
-        // The result of a task comes after its start events, so do not replace a result.
+        // The receipt comes after the task start events, so do not replace a receipt.
         const statuses = statusesOf(taskStatuses, runId);
         if (!statuses.has(value.node.nodeId)) statuses.set(value.node.nodeId, "running");
         break;

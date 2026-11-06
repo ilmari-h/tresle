@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 pub const TASKS_STREAM: &str = "TRESLE_TASKS";
 pub const HISTORY_STREAM: &str = "TRESLE_HISTORY";
+pub const RESULTS_STREAM: &str = "TRESLE_RESULTS";
 pub const ADVISORIES_STREAM: &str = "TRESLE_ADVISORIES";
 pub const REAPER_CONSUMER: &str = "reaper";
 
@@ -19,6 +20,9 @@ pub fn task_subject(id: &str) -> String {
 }
 pub fn history_subject(run_id: &str, key: &str) -> String {
     format!("tresle.history.{run_id}.{key}")
+}
+pub fn result_subject(run_id: &str, execution_id: &str) -> String {
+    format!("tresle.result.{run_id}.{execution_id}")
 }
 pub fn event_subject(run_id: &str, event_id: &str) -> String {
     format!("tresle.history.{run_id}.event.{event_id}")
@@ -52,6 +56,10 @@ mod tests {
         assert_eq!(
             history_subject(&fixture.run_id, &fixture.step.to_string()),
             fixture.subjects["history"]
+        );
+        assert_eq!(
+            result_subject(&fixture.run_id, &fixture.step.to_string()),
+            fixture.subjects["result"]
         );
         assert_eq!(task_consumer(&fixture.task_id), fixture.consumers["task"]);
         assert_eq!(

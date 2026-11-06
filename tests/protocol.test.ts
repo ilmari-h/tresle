@@ -12,6 +12,9 @@ import fixture from "./fixtures/protocol.json";
 test("the TypeScript protocol matches the shared fixture", () => {
   expect(subjects.task(fixture.taskId)).toBe(fixture.subjects.task);
   expect(subjects.history(fixture.runId, fixture.step)).toBe(fixture.subjects.history);
+  expect(subjects.result({ runId: fixture.runId, executionId: String(fixture.step) })).toBe(
+    fixture.subjects.result,
+  );
   expect(consumerNames.task(fixture.taskId)).toBe(fixture.consumers.task);
   expect(msgIds.step(fixture.runId, fixture.step)).toBe(fixture.messageIds.step);
   const headers = makeHeaders({

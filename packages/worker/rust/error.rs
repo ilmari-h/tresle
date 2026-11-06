@@ -44,6 +44,8 @@ pub enum WorkerError {
     Nats(String),
     #[error("protocol error: {0}")]
     Protocol(String),
+    #[error(transparent)]
+    ResultsStore(#[from] crate::result_store::ResultsStoreError),
     #[error("task error: {0}")]
     Task(#[from] TaskError),
 }

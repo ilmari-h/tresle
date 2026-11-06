@@ -11,6 +11,7 @@ rust-version = "1.85"
 async-nats = "0.51.0"
 async-trait = "0.1.89"
 bytes = "1.10.1"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 futures-util = "0.3.31"
 napi = { version = "3.16.1", default-features = false, features = ["napi4", "async", "dyn-symbols"] }
 napi-build = "2.6.0"

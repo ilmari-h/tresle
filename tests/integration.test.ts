@@ -23,6 +23,7 @@ import {
   HISTORY_STREAM,
   makeHeaders,
   readHistory,
+  readReceipt,
   streamModeFromEnv,
   subjects,
   TASKS_STREAM,
@@ -135,6 +136,13 @@ describe("workflows", () => {
       output: { someNumber: 3 },
       node: { taskId: sum.id, parentWorkflowId: wf.id, workflowPath: [wf.id] },
     });
+    const receipt = await readReceipt(jsm, runId, 0);
+    expect(receipt).toMatchObject({
+      status: "completed",
+      resultKey: { runId, executionId: "0" },
+    });
+    expect(receipt).not.toHaveProperty("input");
+    expect(receipt).not.toHaveProperty("output");
     expect(await waitForHistory(runId, 1)).toMatchObject({
       status: "completed",
       output: null,

@@ -166,17 +166,13 @@ payload:
 | Object | Use |
 |---|---|
 | Stream `TRESLE_TASKS` | Work queue for subjects `tresle.task.<id>`. |
-| Stream `TRESLE_HISTORY` | One record for each step on `tresle.history.<runId>.<step>`. |
+| Stream `TRESLE_HISTORY` | Execution events and one terminal receipt for each task execution. |
+| Stream `TRESLE_RESULTS` | Complete task inputs and outputs or failure reasons. |
 | Stream `TRESLE_ADVISORIES` | Work queue. Stores the `MAX_DELIVERIES` advisories of `TRESLE_TASKS`. |
 | Consumer `task_<id>` | One durable pull consumer for each registered task. |
 | Consumer `reaper` on `TRESLE_ADVISORIES` | Shared by all workers. |
 
-Delivery is at least once. The history write uses `Nats-Expected-Last-Subject-Sequence: 0`, so the first result for a step wins.
-A worker that gets a step with a history record does not run it again.
-When a message reaches `max_deliver` with no result, the server stores an advisory in `TRESLE_ADVISORIES`.
-The next worker that pulls from `reaper` records `failed` and deletes the message. This works also when no worker ran at the time of the advisory.
-
-All state is on the NATS server, and the workers keep no state.
+The default result store uses `TRESLE_RESULTS`.
 
 ## Streams on your NATS
 
@@ -193,6 +189,8 @@ nats stream add TRESLE_TASKS --subjects 'tresle.task.>' \
   --retention work --storage file --replicas 3 --dupe-window 24h --defaults
 nats stream add TRESLE_HISTORY --subjects 'tresle.history.>' \
   --retention limits --storage file --replicas 3 --max-age 7d --dupe-window 24h --defaults
+nats stream add TRESLE_RESULTS --subjects 'tresle.result.>' \
+  --retention limits --storage file --replicas 3 --max-age 8d --dupe-window 24h --defaults
 nats stream add TRESLE_ADVISORIES --subjects '$JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES.TRESLE_TASKS.*' \
   --retention work --storage file --replicas 3 --max-age 7d --defaults
 ```
@@ -200,7 +198,9 @@ nats stream add TRESLE_ADVISORIES --subjects '$JS.EVENT.ADVISORY.CONSUMER.MAX_DE
 Required: the names, the subjects, and the retention. You can tune the other values:
 
 - `--dupe-window` on `TRESLE_TASKS` sets how long a duplicate trigger or step enqueue is dropped.
-- `--max-age` on `TRESLE_HISTORY` sets how long the step results stay.
+- `--max-age` on `TRESLE_HISTORY` sets how long execution events and receipts stay.
+- `--max-age` on `TRESLE_RESULTS` sets how long complete task results stay.
+- Keep result retention longer than history retention. A receipt must not outlive its result.
 - `--max-age` on `TRESLE_ADVISORIES` sets how long an advisory waits for a worker.
 
 The consumers belong to tresle. The worker creates and updates them, and they use the replicas of their stream.

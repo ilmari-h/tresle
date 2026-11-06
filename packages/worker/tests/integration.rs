@@ -73,10 +73,13 @@ async fn a_rust_worker_executes_a_rust_task() {
         .unwrap();
 
     let history = context.get_stream("TRESLE_HISTORY").await.unwrap();
-    let subject = format!("tresle.history.{run_id}.0");
-    let record: Value = tokio::time::timeout(Duration::from_secs(10), async {
+    let history_subject = format!("tresle.history.{run_id}.0");
+    let receipt: Value = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            if let Ok(message) = history.get_last_raw_message_by_subject(&subject).await {
+            if let Ok(message) = history
+                .get_last_raw_message_by_subject(&history_subject)
+                .await
+            {
                 break serde_json::from_slice(&message.payload).unwrap();
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -84,7 +87,21 @@ async fn a_rust_worker_executes_a_rust_task() {
     })
     .await
     .unwrap();
+    assert_eq!(receipt["status"], "completed");
+    assert_eq!(receipt["resultKey"]["runId"], run_id);
+    assert_eq!(receipt["resultKey"]["executionId"], "0");
+    assert!(receipt.get("input").is_none());
+    assert!(receipt.get("output").is_none());
+
+    let results = context.get_stream("TRESLE_RESULTS").await.unwrap();
+    let result_subject = format!("tresle.result.{run_id}.0");
+    let message = results
+        .get_last_raw_message_by_subject(&result_subject)
+        .await
+        .unwrap();
+    let record: Value = serde_json::from_slice(&message.payload).unwrap();
     assert_eq!(record["status"], "completed");
+    assert_eq!(record["input"], json!({ "a": 2, "b": 3 }));
     assert_eq!(record["output"]["value"], 5);
     running.stop().await.unwrap();
     client.drain().await.unwrap();

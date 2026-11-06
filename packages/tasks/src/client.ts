@@ -123,6 +123,7 @@ async function triggerTaskById(
     msgID: msgIds.step(runId, 0),
     headers: makeHeaders({
       runId,
+      // TODO: Doesn't the worker know this? do we need to pass this in
       step: 0,
       node: { nodeId: `${runId}:0`, step: 0, taskId: id },
       next: [],

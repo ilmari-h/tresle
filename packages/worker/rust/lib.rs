@@ -1,8 +1,10 @@
 mod client;
 mod config;
 mod error;
+mod history;
 mod model;
 mod protocol;
+mod result_store;
 mod task;
 mod worker;
 
@@ -16,5 +18,9 @@ pub use config::{
 };
 pub use error::{ErrorInfo, TaskError, WorkerError};
 pub use model::{RetryPolicy, TaskContext};
+pub use protocol::RunTaskNode;
+pub use result_store::{
+    NatsResultsStore, ResultKey, ResultsStore, ResultsStoreError, TaskOutcome, TaskResult,
+};
 pub use task::{Registration, Task, TaskRef, Workflow};
 pub use worker::{RunningWorker, Worker};

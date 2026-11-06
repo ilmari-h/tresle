@@ -18,6 +18,7 @@ napi = ["dep:napi", "dep:napi-derive"]
 async-nats.workspace = true
 async-trait.workspace = true
 bytes.workspace = true
+chrono.workspace = true
 futures-util.workspace = true
 napi = { workspace = true, optional = true }
 napi-derive = { workspace = true, optional = true }

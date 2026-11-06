@@ -1,12 +1,18 @@
 import {
   assertValidRunId,
   HISTORY_STREAM,
+  readResult,
   type ExecutionEvent,
   type HistoryRecord,
   type RunTaskNode,
 } from "@tresle/tasks/internal";
 import { readHistory, type HistoryMessage, type JetStream } from "./nats.ts";
 import type { RunDetail, RunStatus, TaskView, WorkflowView } from "./types.ts";
+
+interface RunMessage {
+  runId: string;
+  value: ExecutionEvent | HistoryRecord;
+}
 
 /**
  * Reads all history messages of one run from the stream and returns the run with its tasks.
@@ -25,11 +31,19 @@ export async function getRun(js: JetStream, runId: string): Promise<RunDetail | 
 
   const messages: HistoryMessage[] = [];
   for await (const message of readHistory(js.client, count, filter)) messages.push(message);
-  return messages.length > 0 ? buildRunDetail(runId, messages) : undefined;
+  const resolved: RunMessage[] = await Promise.all(
+    messages.map(async (message) => {
+      if ("type" in message.value) return { runId: message.runId, value: message.value };
+      const result = await readResult(js.manager, message.value.resultKey);
+      if (!result) throw new Error("this receipt has no result");
+      return { runId: message.runId, value: result };
+    }),
+  );
+  return resolved.length > 0 ? buildRunDetail(runId, resolved) : undefined;
 }
 
 /** Builds the run, its tasks, and its workflows from the messages of one run, oldest first. */
-export function buildRunDetail(runId: string, messages: HistoryMessage[]): RunDetail {
+export function buildRunDetail(runId: string, messages: RunMessage[]): RunDetail {
   const tasks = tasksOf(messages);
   const events = messages.map(({ value }) => value).filter((value) => "type" in value);
   const started = events.find((event) => event.type === "workflow_started");
@@ -68,7 +82,7 @@ function runStatus(
 }
 
 /** Returns the current state of each task in the run, in step order. */
-function tasksOf(messages: HistoryMessage[]): TaskView[] {
+function tasksOf(messages: RunMessage[]): TaskView[] {
   const tasks = new Map<string, TaskView>();
   for (const { value } of messages) {
     if (!("type" in value)) {
@@ -97,7 +111,7 @@ function taskAfterResult(
     attempt: result.attempt,
     startedAt: previous?.startedAt,
     finishedAt: result.at,
-    input: previous?.input,
+    input: "input" in result ? result.input : previous?.input,
     ...(result.status === "completed" ? { output: result.output } : { error: result.error }),
   };
 }

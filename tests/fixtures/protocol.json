@@ -5,7 +5,8 @@
   "step": 2,
   "subjects": {
     "task": "tresle.task.sample-task",
-    "history": "tresle.history.run-1.2"
+    "history": "tresle.history.run-1.2",
+    "result": "tresle.result.run-1.2"
   },
   "consumers": {
     "task": "task_sample-task"

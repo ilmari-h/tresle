@@ -19,7 +19,15 @@ export {
 } from "./workflow.ts";
 export type { TaskContext } from "./context.ts";
 export { NonRetryableError, InputValidationError } from "./errors.ts";
-export type { ExecutionEvent, HistoryKey, HistoryRecord, RunTaskNode } from "./internal.ts";
+export type {
+  ExecutionEvent,
+  HistoryKey,
+  HistoryRecord,
+  ResultKey,
+  ResultReceipt,
+  RunTaskNode,
+  TaskResult,
+} from "./internal.ts";
 export {
   createClient,
   fromConnection,

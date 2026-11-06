@@ -2,6 +2,7 @@ use crate::{
     config::WorkerConfig,
     error::WorkerError,
     protocol::{self, RunTaskNode, StepHeaders},
+    result_store::{NatsResultsStore, ResultKey, ResultsStore, TaskResult},
     task::Workflow,
     worker::{connect, ensure_streams},
 };
@@ -10,6 +11,7 @@ use bytes::Bytes;
 use serde::Serialize;
 use serde_json::json;
 use std::{
+    sync::Arc,
     sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -19,6 +21,7 @@ static RUN_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 pub struct Client {
     connection: async_nats::Client,
     jetstream: jetstream::Context,
+    results_store: Arc<dyn ResultsStore>,
 }
 
 #[derive(Clone, Debug)]
@@ -33,9 +36,11 @@ impl Client {
         let connection = connect(&config).await?;
         let jetstream = jetstream::new(connection.clone());
         ensure_streams(&jetstream, config.stream_mode()).await?;
+        let results_store = Arc::new(NatsResultsStore::new(jetstream.clone()));
         Ok(Self {
             connection,
             jetstream,
+            results_store,
         })
     }
 
@@ -93,20 +98,15 @@ impl Client {
         run_id: &str,
         step: u32,
     ) -> Result<Option<serde_json::Value>, WorkerError> {
-        let stream = self
-            .jetstream
-            .get_stream(protocol::HISTORY_STREAM)
-            .await
-            .map_err(WorkerError::nats)?;
-        match stream
-            .get_last_raw_message_by_subject(&protocol::history_subject(run_id, &step.to_string()))
-            .await
-        {
-            Ok(message) => serde_json::from_slice(&message.payload)
-                .map(Some)
-                .map_err(WorkerError::protocol),
-            Err(_) => Ok(None),
-        }
+        self.get_result(&ResultKey::for_step(run_id, step))
+            .await?
+            .map(serde_json::to_value)
+            .transpose()
+            .map_err(WorkerError::protocol)
+    }
+
+    pub async fn get_result(&self, key: &ResultKey) -> Result<Option<TaskResult>, WorkerError> {
+        self.results_store.get(key).await.map_err(Into::into)
     }
 
     pub async fn close(&self) -> Result<(), WorkerError> {
