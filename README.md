@@ -12,7 +12,7 @@ It is built on top of NATS JetStream.
   - API keys, environment variables and other secrets never have to leave your network
 - Background tasks
   - Trigger tasks from application code to run in the background
-    - You can use Rust or TypeScript bindings, or by calling NATS JetStream directly
+    - You can use Rust or TypeScript bindings, or call NATS JetStream directly
   - Write task definitions in either TypeScript or Rust
   - Tresle handles delivery, orchestration and retry logic
 - Durable workflows
