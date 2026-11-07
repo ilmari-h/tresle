@@ -1,4 +1,5 @@
 use crate::{
+    IdError, TaskId, WorkflowId,
     error::TaskError,
     model::{Handler, RetryPolicy, TaskContext},
 };
@@ -14,7 +15,7 @@ pub struct Task<I, O> {
 #[doc(hidden)]
 #[derive(Clone)]
 pub struct ErasedTask {
-    pub id: String,
+    pub id: TaskId,
     pub retry: RetryPolicy,
     pub timeout_ms: Option<u64>,
     pub handler: Handler,
@@ -27,13 +28,13 @@ where
 {
     /// Creates a task definition.
     /// Allows passing in any process-local dependencies in `dependencies`.
-    pub fn new<D, F, Fut>(id: impl Into<String>, dependencies: D, handler: F) -> Self
+    pub fn new<D, F, Fut>(id: impl AsRef<str>, dependencies: D, handler: F) -> Result<Self, IdError>
     where
         D: Clone + Send + Sync + 'static,
         F: Fn(D, I, TaskContext) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<O, TaskError>> + Send + 'static,
     {
-        let id = id.into();
+        let id = TaskId::try_from(id.as_ref())?;
         let task_id = id.clone();
         let handler = Arc::new(move |input: serde_json::Value, context: TaskContext| {
             let parsed = serde_json::from_value::<I>(input).map_err(|error| {
@@ -56,7 +57,7 @@ where
                 Err(error) => Box::pin(async move { Err(error) }),
             }
         });
-        Self {
+        Ok(Self {
             erased: ErasedTask {
                 id,
                 retry: RetryPolicy::default(),
@@ -64,7 +65,7 @@ where
                 handler,
             },
             marker: PhantomData,
-        }
+        })
     }
 
     pub fn retry(mut self, retry: RetryPolicy) -> Self {
@@ -78,7 +79,10 @@ where
     }
 
     pub fn reference(&self) -> TaskRef<I, O> {
-        TaskRef::new(self.erased.id.clone())
+        TaskRef {
+            id: self.erased.id.clone(),
+            marker: PhantomData,
+        }
     }
 
     pub fn registration(self, concurrency: usize) -> Registration {
@@ -90,25 +94,25 @@ where
         }
     }
 
-    pub fn id(&self) -> &str {
+    pub fn id(&self) -> &TaskId {
         &self.erased.id
     }
 }
 
 #[derive(Clone)]
 pub struct TaskRef<I, O> {
-    pub(crate) id: String,
+    pub(crate) id: TaskId,
     marker: PhantomData<fn(I) -> O>,
 }
 
 impl<I, O> TaskRef<I, O> {
-    pub fn new(id: impl Into<String>) -> Self {
-        Self {
-            id: id.into(),
+    pub fn new(id: impl AsRef<str>) -> Result<Self, IdError> {
+        Ok(Self {
+            id: TaskId::try_from(id.as_ref())?,
             marker: PhantomData,
-        }
+        })
     }
-    pub fn id(&self) -> &str {
+    pub fn id(&self) -> &TaskId {
         &self.id
     }
 }
@@ -117,28 +121,28 @@ impl<I, O> TaskRef<I, O> {
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkflowStep {
-    pub task_id: String,
-    pub workflow_path: Vec<String>,
+    pub task_id: TaskId,
+    pub workflow_path: Vec<WorkflowId>,
 }
 
 #[derive(Clone)]
 pub struct Workflow<I, O> {
-    pub(crate) id: String,
+    pub(crate) id: WorkflowId,
     pub(crate) steps: Vec<WorkflowStep>,
     marker: PhantomData<fn(I) -> O>,
 }
 
 impl<I, O> Workflow<I, O> {
-    pub fn new(id: impl Into<String>, first: TaskRef<I, O>) -> Self {
-        let id = id.into();
-        Self {
+    pub fn new(id: impl AsRef<str>, first: TaskRef<I, O>) -> Result<Self, IdError> {
+        let id = WorkflowId::try_from(id.as_ref())?;
+        Ok(Self {
             steps: vec![WorkflowStep {
                 task_id: first.id,
                 workflow_path: vec![id.clone()],
             }],
             id,
             marker: PhantomData,
-        }
+        })
     }
 
     pub fn then<N>(mut self, next: TaskRef<O, N>) -> Workflow<I, N> {
@@ -153,7 +157,7 @@ impl<I, O> Workflow<I, O> {
         }
     }
 
-    pub fn id(&self) -> &str {
+    pub fn id(&self) -> &WorkflowId {
         &self.id
     }
 
@@ -174,7 +178,7 @@ pub(crate) enum RegistrationItem {
         concurrency: usize,
     },
     Workflow {
-        id: String,
+        id: WorkflowId,
         steps: Vec<WorkflowStep>,
     },
 }

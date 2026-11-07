@@ -1,4 +1,5 @@
 use crate::{
+    RunId, WorkflowId,
     error::WorkerError,
     protocol::{self, PLANS_STREAM, RunTaskNode},
 };
@@ -9,7 +10,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RunPlan {
-    pub workflow_id: String,
+    pub workflow_id: WorkflowId,
     pub nodes: Vec<RunTaskNode>,
 }
 
@@ -23,8 +24,7 @@ impl NatsRunPlanStore {
         Self { context }
     }
 
-    pub async fn get(&self, run_id: &str) -> Result<Option<RunPlan>, WorkerError> {
-        validate_run_id(run_id)?;
+    pub async fn get(&self, run_id: &RunId) -> Result<Option<RunPlan>, WorkerError> {
         let stream = self
             .context
             .get_stream(PLANS_STREAM)
@@ -42,8 +42,11 @@ impl NatsRunPlanStore {
         }
     }
 
-    pub async fn put_if_absent(&self, run_id: &str, plan: RunPlan) -> Result<RunPlan, WorkerError> {
-        validate_run_id(run_id)?;
+    pub async fn put_if_absent(
+        &self,
+        run_id: &RunId,
+        plan: RunPlan,
+    ) -> Result<RunPlan, WorkerError> {
         let payload = Bytes::from(serde_json::to_vec(&plan).map_err(WorkerError::protocol)?);
         let publish = PublishMessage::build()
             .payload(payload)
@@ -66,29 +69,5 @@ impl NatsRunPlanStore {
             ));
         }
         Ok(existing)
-    }
-}
-
-fn validate_run_id(run_id: &str) -> Result<(), WorkerError> {
-    let valid = !run_id.is_empty()
-        && run_id
-            .chars()
-            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '_' | '-'));
-    if valid {
-        Ok(())
-    } else {
-        Err(WorkerError::protocol("the run ID is not valid"))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn run_ids_must_fit_in_one_nats_subject_segment() {
-        assert!(validate_run_id("run-1_ok").is_ok());
-        assert!(validate_run_id("run.1").is_err());
-        assert!(validate_run_id("").is_err());
     }
 }

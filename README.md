@@ -16,7 +16,8 @@ It is built on top of NATS JetStream.
   - Write task definitions in either TypeScript or Rust
   - Tresle handles delivery, orchestration and retry logic
 - Durable workflows
-  - Chain tasks into step-by-step execution logic with retry from last failed step
+  - Compose tasks into workflows to implement complex logic with deterministic order of execution
+  - Predicatble, task-level retry logic that survives failures, crashes and re-deployments
 - Task versioning
   - Easily and safely migrate your tasks on existing deployments
 - Low latency
@@ -112,8 +113,8 @@ async fn add(
 }
 
 let config = WorkerConfig::default();
-let add = Task::new("add", (), add);
-let workflow = Workflow::new("add-workflow", add.reference());
+let add = Task::new("add", (), add)?;
+let workflow = Workflow::new("add-workflow", add.reference())?;
 let workflow_to_trigger = workflow.clone();
 
 let running = Worker::new(

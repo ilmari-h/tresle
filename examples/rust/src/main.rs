@@ -95,11 +95,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ..Default::default()
     };
 
-    let fetch = Task::new("rust-example-fetch", (), fetch_sources);
-    let report = Task::new("rust-example-report", (), write_report);
+    let fetch = Task::new("rust-example-fetch", (), fetch_sources)?;
+    let report = Task::new("rust-example-report", (), write_report)?;
     let database = Arc::new(FakeDatabase::default());
-    let save = Task::new("rust-example-save", database.clone(), save_report);
-    let workflow = Workflow::new("rust-example-workflow", fetch.reference())
+    let save = Task::new("rust-example-save", database.clone(), save_report)?;
+    let workflow = Workflow::new("rust-example-workflow", fetch.reference())?
         .then(report.reference())
         .then(save.reference());
     let workflow_to_trigger = workflow.clone();

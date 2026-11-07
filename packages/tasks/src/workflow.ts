@@ -35,7 +35,7 @@ export function workflow<const Id extends string, S extends AnySchema, Out>(def:
   id: Id;
   run: Chain<S, Out> | Task<string, S, Out> | Workflow<string, S, Out>;
 }): Workflow<Id, S, Awaited<Out>> {
-  assertValidId("workflow", def.id);
+  assertValidId("workflow id", def.id);
   const source = def.run.kind === "chain" ? def.run.tasks : tasksOf(def.run);
   const tasks = source.map(({ task, workflowPath }) => ({
     task,

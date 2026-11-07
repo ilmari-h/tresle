@@ -2,11 +2,13 @@ import { expect, test } from "bun:test";
 import {
   consumerNames,
   Header,
+  assertValidId,
   makeHeaders,
   makeTriggerHeaders,
   msgIds,
   readHeaders,
   subjects,
+  MAX_ID_BYTES,
 } from "@tresle/tasks/internal";
 import fixture from "./fixtures/protocol.json";
 
@@ -45,4 +47,19 @@ test("task triggers do not set task metadata", () => {
 test("workflow continuations cannot use step zero", () => {
   const headers = makeHeaders({ runId: "run-1", workflowId: "workflow-1", step: 0 });
   expect(() => readHeaders(headers)).toThrow(/cannot use step zero/);
+});
+
+test("run and execution IDs use the portable subject format", () => {
+  expect(() => makeTriggerHeaders("-run")).not.toThrow();
+  expect(() => makeTriggerHeaders("run.1")).toThrow(/invalid run id/);
+  expect(() => makeTriggerHeaders("r".repeat(MAX_ID_BYTES + 1))).toThrow(/128 bytes/);
+  expect(() => subjects.result({ runId: "run-1", executionId: "step:1" })).toThrow(
+    /invalid execution id/,
+  );
+});
+
+test("task and workflow IDs use the Nano ID alphabet", () => {
+  expect(() => assertValidId("task id", "_task")).not.toThrow();
+  expect(() => assertValidId("workflow id", "-workflow")).not.toThrow();
+  expect(() => assertValidId("task id", "task.name")).toThrow(/invalid task id/);
 });

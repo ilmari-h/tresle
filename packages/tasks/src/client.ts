@@ -1,10 +1,6 @@
 import { jetstream, jetstreamManager, type JetStreamClient } from "@nats-io/jetstream";
-import {
-  connect,
-  nuid,
-  type NatsConnection,
-  type NodeConnectionOptions,
-} from "@nats-io/transport-node";
+import { connect, type NatsConnection, type NodeConnectionOptions } from "@nats-io/transport-node";
+import { nanoid } from "nanoid";
 import {
   assertValidRunId,
   encodeJson,
@@ -18,7 +14,7 @@ import {
 } from "./internal.ts";
 import type { StandardSchemaV1 } from "@standard-schema/spec";
 import type { AnyTask } from "./task.ts";
-import { validateInput } from "./task.ts";
+import { assertValidId, validateInput } from "./task.ts";
 import type { AnyWorkflow } from "./workflow.ts";
 
 export type Triggerable = AnyTask | AnyWorkflow;
@@ -26,7 +22,7 @@ export type Triggerable = AnyTask | AnyWorkflow;
 export type TriggerInput<T extends Triggerable> = StandardSchemaV1.InferInput<T["input"]>;
 
 export interface TriggerOptions {
-  /** Default: a new NUID. Triggering the same run id again inside the duplicate window is a no-op. */
+  /** Default: a new Nano ID. Triggering the same run id again inside the duplicate window is a no-op. */
   runId?: string;
 }
 
@@ -97,7 +93,7 @@ async function triggerWorkflowById(
   input: unknown,
   opts: TriggerOptions = {},
 ): Promise<TriggerResult> {
-  const runId = opts.runId ?? nuid.next();
+  const runId = opts.runId ?? nanoid();
   assertValidRunId(runId);
   assertTriggerId("workflow", workflowId);
   assertTriggerId("task", firstTaskId);
@@ -105,9 +101,7 @@ async function triggerWorkflowById(
 }
 
 function assertTriggerId(kind: "task" | "workflow", id: string): void {
-  if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(id)) {
-    throw new Error(`invalid ${kind} id "${id}": use only letters, digits, "_" and "-"`);
-  }
+  assertValidId(`${kind} id`, id);
 }
 
 async function triggerTaskById(
@@ -116,7 +110,7 @@ async function triggerTaskById(
   input: unknown,
   opts: TriggerOptions = {},
 ): Promise<TriggerResult> {
-  const runId = opts.runId ?? nuid.next();
+  const runId = opts.runId ?? nanoid();
   assertValidRunId(runId);
   assertTriggerId("task", id);
   const ack = await js.publish(subjects.task(id), encodeJson({ input }), {
@@ -132,7 +126,7 @@ async function trigger(
   input: unknown,
   opts: TriggerOptions = {},
 ): Promise<TriggerResult> {
-  const runId = opts.runId ?? nuid.next();
+  const runId = opts.runId ?? nanoid();
   assertValidRunId(runId);
   const first = target.kind === "task" ? target : target.steps[0];
   if (!first) throw new Error(`workflow "${target.id}" has no steps`);

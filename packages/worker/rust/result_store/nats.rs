@@ -14,15 +14,8 @@ impl NatsResultsStore {
         Self { context }
     }
 
-    // Result keys become NATS subject segments. Reject characters that can change the subject structure.
-    fn subject(&self, key: &ResultKey) -> Result<String, ResultsStoreError> {
-        if !valid_segment(&key.run_id) || !valid_segment(&key.execution_id) {
-            return Err(ResultsStoreError::InvalidKey(format!(
-                "{}:{}",
-                key.run_id, key.execution_id
-            )));
-        }
-        Ok(protocol::result_subject(&key.run_id, &key.execution_id))
+    fn subject(&self, key: &ResultKey) -> String {
+        protocol::result_subject(&key.run_id, &key.execution_id)
     }
 
     // A publish error can occur after NATS stores the result. Read the key to find the winning result.
@@ -41,7 +34,7 @@ impl NatsResultsStore {
 #[async_trait]
 impl ResultsStore for NatsResultsStore {
     async fn get(&self, key: &ResultKey) -> Result<Option<TaskResult>, ResultsStoreError> {
-        let subject = self.subject(key)?;
+        let subject = self.subject(key);
         let stream = self
             .context
             .get_stream(RESULTS_STREAM)
@@ -61,7 +54,7 @@ impl ResultsStore for NatsResultsStore {
         key: &ResultKey,
         result: TaskResult,
     ) -> Result<TaskResult, ResultsStoreError> {
-        let subject = self.subject(key)?;
+        let subject = self.subject(key);
         let payload = Bytes::from(
             serde_json::to_vec(&result)
                 .map_err(|error| ResultsStoreError::Serialization(error.to_string()))?,
@@ -79,11 +72,4 @@ impl ResultsStore for NatsResultsStore {
             Err(error) => self.resolve_put_error(key, error).await,
         }
     }
-}
-
-fn valid_segment(value: &str) -> bool {
-    !value.is_empty()
-        && value
-            .chars()
-            .all(|character| character.is_ascii_alphanumeric() || "_-:".contains(character))
 }

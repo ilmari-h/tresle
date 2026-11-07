@@ -1,4 +1,5 @@
 use crate::{
+    RunId,
     config::WorkerConfig,
     error::WorkerError,
     protocol,
@@ -10,13 +11,7 @@ use async_nats::jetstream::{self, message::PublishMessage};
 use bytes::Bytes;
 use serde::Serialize;
 use serde_json::json;
-use std::{
-    sync::Arc,
-    sync::atomic::{AtomicU64, Ordering},
-    time::{SystemTime, UNIX_EPOCH},
-};
-
-static RUN_SEQUENCE: AtomicU64 = AtomicU64::new(1);
+use std::sync::Arc;
 
 pub struct Client {
     connection: async_nats::Client,
@@ -55,7 +50,7 @@ impl Client {
         let first = workflow.steps.first().ok_or_else(|| {
             WorkerError::Registration(format!("workflow \"{}\" has no tasks", workflow.id))
         })?;
-        let run_id = new_run_id();
+        let run_id = RunId::generate();
         let payload = Bytes::from(
             serde_json::to_vec(&json!({ "input": input })).map_err(WorkerError::protocol)?,
         );
@@ -71,7 +66,7 @@ impl Client {
             .await
             .map_err(WorkerError::nats)?;
         Ok(TriggerResult {
-            run_id,
+            run_id: run_id.to_string(),
             enqueued: !ack.duplicate,
         })
     }
@@ -81,7 +76,8 @@ impl Client {
         run_id: &str,
         step: u32,
     ) -> Result<Option<serde_json::Value>, WorkerError> {
-        self.get_result(&ResultKey::for_step(run_id, step))
+        let run_id = RunId::try_from(run_id).map_err(WorkerError::protocol)?;
+        self.get_result(&ResultKey::for_step(&run_id, step))
             .await?
             .map(serde_json::to_value)
             .transpose()
@@ -95,13 +91,4 @@ impl Client {
     pub async fn close(&self) -> Result<(), WorkerError> {
         self.connection.drain().await.map_err(WorkerError::nats)
     }
-}
-
-fn new_run_id() -> String {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or_default();
-    let sequence = RUN_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-    format!("rust-{nanos}-{sequence}")
 }

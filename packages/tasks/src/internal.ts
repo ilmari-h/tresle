@@ -7,6 +7,7 @@ import {
   type JetStreamManager,
 } from "@nats-io/jetstream";
 import { headers as natsHeaders, nanos, type MsgHdrs } from "@nats-io/transport-node";
+import { urlAlphabet } from "nanoid";
 
 export const TASKS_STREAM = "TRESLE_TASKS";
 export const HISTORY_STREAM = "TRESLE_HISTORY";
@@ -24,10 +25,23 @@ export const Header = {
 
 export const subjects = {
   task: (taskId: string) => `tresle.task.${taskId}`,
-  history: (runId: string, key: HistoryKey) => `tresle.history.${runId}.${key}`,
-  result: (key: ResultKey) => `tresle.result.${key.runId}.${key.executionId}`,
-  plan: (runId: string) => `tresle.plan.${runId}`,
-  event: (runId: string, eventId: string) => `tresle.history.${runId}.event.${eventId}`,
+  history: (runId: string, key: HistoryKey) => {
+    assertValidRunId(runId);
+    return `tresle.history.${runId}.${key}`;
+  },
+  result: (key: ResultKey) => {
+    assertValidRunId(key.runId);
+    assertValidExecutionId(key.executionId);
+    return `tresle.result.${key.runId}.${key.executionId}`;
+  },
+  plan: (runId: string) => {
+    assertValidRunId(runId);
+    return `tresle.plan.${runId}`;
+  },
+  event: (runId: string, eventId: string) => {
+    assertValidRunId(runId);
+    return `tresle.history.${runId}.event.${eventId}`;
+  },
   maxDeliveriesAdvisory: `$JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES.${TASKS_STREAM}.*`,
 };
 
@@ -148,12 +162,24 @@ async function ensureStream(
   }
 }
 
-const RUN_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
+const ID_ALPHABET = new Set(urlAlphabet);
+export const MAX_ID_BYTES = 128;
+
+export function assertValidId(kind: string, value: string): void {
+  if (value.length > MAX_ID_BYTES) {
+    throw new Error(`invalid ${kind}: must not exceed ${MAX_ID_BYTES} bytes`);
+  }
+  if (value.length === 0 || ![...value].every((character) => ID_ALPHABET.has(character))) {
+    throw new Error(`invalid ${kind}: use only letters, digits, "_" and "-"`);
+  }
+}
 
 export function assertValidRunId(runId: string): void {
-  if (!RUN_ID_PATTERN.test(runId)) {
-    throw new Error(`invalid run id "${runId}": use only letters, digits, "_" and "-"`);
-  }
+  assertValidId("run id", runId);
+}
+
+export function assertValidExecutionId(executionId: string): void {
+  assertValidId("execution id", executionId);
 }
 
 export interface TaskMessage {
@@ -196,6 +222,7 @@ export type ExecutionEvent =
   | (EventBase & { type: "workflow_failed"; workflowId: string; failedNodeId?: string });
 
 export function makeHeaders(h: StepHeaders): MsgHdrs {
+  assertValidRunId(h.runId);
   const hdrs = natsHeaders();
   hdrs.set(Header.RunId, h.runId);
   hdrs.set(Header.Step, String(h.step));
@@ -205,6 +232,7 @@ export function makeHeaders(h: StepHeaders): MsgHdrs {
 }
 
 export function makeTriggerHeaders(runId: string, workflowId?: string): MsgHdrs {
+  assertValidRunId(runId);
   const hdrs = natsHeaders();
   hdrs.set(Header.RunId, runId);
   if (workflowId) {
@@ -220,6 +248,7 @@ export function readHeaders(hdrs: MsgHdrs | undefined): StepHeaders {
   if (!runId || !Number.isInteger(step) || step < 0) {
     throw new Error(`message has no valid ${Header.RunId} or ${Header.Step} header`);
   }
+  assertValidRunId(runId);
   const workflowId = hdrs?.get(Header.WorkflowId) || undefined;
   const workflowStart = hdrs?.get(Header.WorkflowStart) === "true";
   if (workflowId && !workflowStart && step === 0) {

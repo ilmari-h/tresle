@@ -1,4 +1,4 @@
-use crate::error::WorkerError;
+use crate::{ExecutionId, RunId, TaskId, WorkflowId, error::WorkerError};
 use async_nats::HeaderMap;
 use serde::{Deserialize, Serialize};
 
@@ -14,30 +14,30 @@ pub const HEADER_STEP: &str = "Tresle-Step";
 pub const HEADER_WORKFLOW_ID: &str = "Tresle-Workflow";
 pub const HEADER_WORKFLOW_START: &str = "Tresle-Workflow-Start";
 
-pub fn task_subject(id: &str) -> String {
+pub fn task_subject(id: &TaskId) -> String {
     format!("tresle.task.{id}")
 }
-pub fn history_subject(run_id: &str, key: &str) -> String {
-    format!("tresle.history.{run_id}.{key}")
+pub fn history_subject(run_id: &RunId, execution_id: &ExecutionId) -> String {
+    format!("tresle.history.{run_id}.{execution_id}")
 }
-pub fn result_subject(run_id: &str, execution_id: &str) -> String {
+pub fn result_subject(run_id: &RunId, execution_id: &ExecutionId) -> String {
     format!("tresle.result.{run_id}.{execution_id}")
 }
-pub fn plan_subject(run_id: &str) -> String {
+pub fn plan_subject(run_id: &RunId) -> String {
     format!("tresle.plan.{run_id}")
 }
-pub fn event_subject(run_id: &str, event_id: &str) -> String {
+pub fn event_subject(run_id: &RunId, event_id: &str) -> String {
     format!("tresle.history.{run_id}.event.{event_id}")
 }
-pub fn task_consumer(id: &str) -> String {
+pub fn task_consumer(id: &TaskId) -> String {
     format!("task_{id}")
 }
 
-pub fn trigger_headers(run_id: &str, workflow_id: Option<&str>) -> HeaderMap {
+pub fn trigger_headers(run_id: &RunId, workflow_id: Option<&WorkflowId>) -> HeaderMap {
     let mut headers = HeaderMap::new();
-    headers.insert(HEADER_RUN_ID, run_id);
+    headers.insert(HEADER_RUN_ID, run_id.as_str());
     if let Some(workflow_id) = workflow_id {
-        headers.insert(HEADER_WORKFLOW_ID, workflow_id);
+        headers.insert(HEADER_WORKFLOW_ID, workflow_id.as_str());
         headers.insert(HEADER_WORKFLOW_START, "true");
     }
     headers
@@ -64,21 +64,25 @@ mod tests {
     fn rust_protocol_matches_shared_fixture() {
         let fixture: Fixture =
             serde_json::from_str(include_str!("../../../tests/fixtures/protocol.json")).unwrap();
-        assert_eq!(task_subject(&fixture.task_id), fixture.subjects["task"]);
-        assert_eq!(
-            history_subject(&fixture.run_id, &fixture.step.to_string()),
-            fixture.subjects["history"]
-        );
-        assert_eq!(
-            result_subject(&fixture.run_id, &fixture.step.to_string()),
-            fixture.subjects["result"]
-        );
-        assert_eq!(task_consumer(&fixture.task_id), fixture.consumers["task"]);
+        let task_id = TaskId::try_from(fixture.task_id.as_str()).unwrap();
+        let workflow_id = WorkflowId::try_from(fixture.workflow_id.as_str()).unwrap();
+        assert_eq!(task_subject(&task_id), fixture.subjects["task"]);
+        assert_eq!(task_consumer(&task_id), fixture.consumers["task"]);
         assert_eq!(
             format!("{}:{}", fixture.run_id, fixture.step),
             fixture.message_ids["step"]
         );
-        let headers = workflow_step_headers(&fixture.run_id, &fixture.workflow_id, fixture.step);
+        let run_id = RunId::try_from(fixture.run_id.as_str()).unwrap();
+        let execution_id = ExecutionId::for_step(fixture.step);
+        assert_eq!(
+            history_subject(&run_id, &execution_id),
+            fixture.subjects["history"]
+        );
+        assert_eq!(
+            result_subject(&run_id, &execution_id),
+            fixture.subjects["result"]
+        );
+        let headers = workflow_step_headers(&run_id, &workflow_id, fixture.step);
         assert!(headers.get("Tresle-Node").is_none());
         assert!(headers.get("Tresle-Next").is_none());
         for (name, value) in fixture.headers {
@@ -88,7 +92,10 @@ mod tests {
 
     #[test]
     fn workflow_starts_have_an_explicit_marker() {
-        let headers = trigger_headers("run-1", Some("workflow-1"));
+        let headers = trigger_headers(
+            &RunId::try_from("run-1").unwrap(),
+            Some(&WorkflowId::try_from("workflow-1").unwrap()),
+        );
         assert_eq!(headers.get(HEADER_WORKFLOW_START).unwrap().as_str(), "true");
         assert!(matches!(
             IncomingTaskHeaders::read(Some(&headers)).unwrap(),
@@ -98,25 +105,29 @@ mod tests {
 
     #[test]
     fn trigger_headers_do_not_set_task_metadata() {
-        let headers = trigger_headers("run-1", None);
+        let headers = trigger_headers(&RunId::try_from("run-1").unwrap(), None);
         assert_eq!(headers.get(HEADER_RUN_ID).unwrap().as_str(), "run-1");
         assert!(headers.get(HEADER_STEP).is_none());
     }
 
     #[test]
     fn standalone_headers_cannot_define_the_step() {
-        let mut headers = trigger_headers("run-1", None);
+        let mut headers = trigger_headers(&RunId::try_from("run-1").unwrap(), None);
         headers.insert(HEADER_STEP, "9");
 
         assert!(matches!(
             IncomingTaskHeaders::read(Some(&headers)).unwrap(),
-            IncomingTaskHeaders::Standalone { run_id } if run_id == "run-1"
+            IncomingTaskHeaders::Standalone { run_id } if run_id.as_str() == "run-1"
         ));
     }
 
     #[test]
     fn workflow_continuations_cannot_use_step_zero() {
-        let headers = workflow_step_headers("run-1", "workflow-1", 0);
+        let headers = workflow_step_headers(
+            &RunId::try_from("run-1").unwrap(),
+            &WorkflowId::try_from("workflow-1").unwrap(),
+            0,
+        );
         assert!(IncomingTaskHeaders::read(Some(&headers)).is_err());
     }
 }
@@ -126,11 +137,11 @@ mod tests {
 pub struct RunTaskNode {
     pub node_id: String,
     pub step: u32,
-    pub task_id: String,
+    pub task_id: TaskId,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub parent_workflow_id: Option<String>,
+    pub parent_workflow_id: Option<WorkflowId>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub workflow_path: Vec<String>,
+    pub workflow_path: Vec<WorkflowId>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parent_node_id: Option<String>,
 }
@@ -139,19 +150,19 @@ pub struct RunTaskNode {
 pub enum IncomingTaskHeaders {
     // A standalone task execution
     Standalone {
-        run_id: String,
+        run_id: RunId,
     },
 
     // A run plan is created when this is processed
     WorkflowStart {
-        run_id: String,
-        workflow_id: String,
+        run_id: RunId,
+        workflow_id: WorkflowId,
     },
 
     // Relies on an existing run plan existing, and previous step being completed
     WorkflowStep {
-        run_id: String,
-        workflow_id: String,
+        run_id: RunId,
+        workflow_id: WorkflowId,
         step: u32,
     },
 }
@@ -159,8 +170,17 @@ pub enum IncomingTaskHeaders {
 impl IncomingTaskHeaders {
     pub fn read(headers: Option<&HeaderMap>) -> Result<Self, WorkerError> {
         let run_id = header(headers, HEADER_RUN_ID)
-            .ok_or_else(|| WorkerError::protocol("message has no valid Tresle-Run-Id header"))?;
-        let workflow_id = header(headers, HEADER_WORKFLOW_ID).filter(|value| !value.is_empty());
+            .ok_or_else(|| WorkerError::protocol("message has no Tresle-Run-Id header"))?
+            .parse::<RunId>()
+            .map_err(|error| {
+                WorkerError::protocol(format!(
+                    "message has an invalid Tresle-Run-Id header: {error}"
+                ))
+            })?;
+        let workflow_id = header(headers, HEADER_WORKFLOW_ID)
+            .filter(|value| !value.is_empty())
+            .map(|value| WorkflowId::try_from(value).map_err(WorkerError::protocol))
+            .transpose()?;
         let workflow_start = header(headers, HEADER_WORKFLOW_START).as_deref() == Some("true");
         match (workflow_id, workflow_start) {
             (None, false) => Ok(Self::Standalone { run_id }),
@@ -189,25 +209,14 @@ impl IncomingTaskHeaders {
     }
 }
 
-pub fn workflow_step_headers(run_id: &str, workflow_id: &str, step: u32) -> HeaderMap {
+pub fn workflow_step_headers(run_id: &RunId, workflow_id: &WorkflowId, step: u32) -> HeaderMap {
     let mut headers = HeaderMap::new();
-    headers.insert(HEADER_RUN_ID, run_id);
+    headers.insert(HEADER_RUN_ID, run_id.as_str());
     headers.insert(HEADER_STEP, step.to_string().as_str());
-    headers.insert(HEADER_WORKFLOW_ID, workflow_id);
+    headers.insert(HEADER_WORKFLOW_ID, workflow_id.as_str());
     headers
 }
 
 fn header(headers: Option<&HeaderMap>, name: &str) -> Option<String> {
     headers?.get(name).map(ToString::to_string)
-}
-
-pub fn assert_valid_id(kind: &str, id: &str) -> Result<(), WorkerError> {
-    let mut chars = id.chars();
-    let valid_first = chars.next().is_some_and(|c| c.is_ascii_alphanumeric());
-    if !valid_first || !chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
-        return Err(WorkerError::Registration(format!(
-            "invalid {kind} id \"{id}\": use only letters, digits, \"_\" and \"-\", and start with a letter or digit"
-        )));
-    }
-    Ok(())
 }

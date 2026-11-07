@@ -36,7 +36,8 @@ async fn a_rust_worker_executes_a_rust_task() {
                 value: input.a + input.b,
             })
         },
-    );
+    )
+    .unwrap();
     let running = Worker::new(
         WorkerConfig {
             servers: vec![servers.clone()],

@@ -2,6 +2,7 @@ mod client;
 mod config;
 mod error;
 mod history;
+mod id;
 mod model;
 mod protocol;
 mod result_store;
@@ -18,6 +19,7 @@ pub use config::{
     AuthConfig, ExponentialBackoff, PullBackoff, StreamMode, TlsConfig, WorkerConfig,
 };
 pub use error::{ErrorInfo, TaskError, WorkerError};
+pub use id::{ExecutionId, IdError, MAX_ID_BYTES, RunId, TaskId, WorkflowId};
 pub use model::{RetryPolicy, TaskContext};
 pub use protocol::RunTaskNode;
 pub use result_store::{

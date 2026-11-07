@@ -1,5 +1,5 @@
 use crate::{
-    RunningWorker, Worker, WorkerConfig,
+    RunId, RunningWorker, TaskId, Worker, WorkerConfig, WorkflowId,
     error::TaskError,
     model::{Handler, RetryPolicy},
     task::WorkflowStep,
@@ -33,7 +33,7 @@ struct NativeRegistrations {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct NativeTask {
-    id: String,
+    id: TaskId,
     #[serde(default)]
     retry: RetryPolicy,
     timeout_ms: Option<u64>,
@@ -43,7 +43,7 @@ struct NativeTask {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct NativeWorkflow {
-    id: String,
+    id: WorkflowId,
     steps: Vec<WorkflowStep>,
 }
 
@@ -51,9 +51,9 @@ struct NativeWorkflow {
 #[serde(rename_all = "camelCase")]
 struct Invocation {
     invocation_id: String,
-    task_id: String,
-    run_id: String,
-    workflow_id: Option<String>,
+    task_id: TaskId,
+    run_id: RunId,
+    workflow_id: Option<WorkflowId>,
     step: u32,
     attempt: u32,
     input: Value,
