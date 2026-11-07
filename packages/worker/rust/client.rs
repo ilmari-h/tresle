@@ -4,7 +4,7 @@ use crate::{
     error::WorkerError,
     protocol,
     result_store::{NatsResultsStore, ResultKey, ResultsStore, TaskResult},
-    task::Workflow,
+    task::Triggerable,
     worker::{connect, ensure_streams},
 };
 use async_nats::jetstream::{self, message::PublishMessage};
@@ -39,28 +39,35 @@ impl Client {
         })
     }
 
-    pub async fn trigger_workflow<I, O>(
+    pub async fn trigger<I: Serialize>(
         &self,
-        workflow: &Workflow<I, O>,
+        target: &impl Triggerable<I>,
         input: I,
-    ) -> Result<TriggerResult, WorkerError>
-    where
-        I: Serialize,
-    {
-        let first = workflow.steps.first().ok_or_else(|| {
-            WorkerError::Registration(format!("workflow \"{}\" has no tasks", workflow.id))
-        })?;
-        let run_id = RunId::generate();
+    ) -> Result<TriggerResult, WorkerError> {
+        self.trigger_with_run_id(target, input, RunId::generate())
+            .await
+    }
+
+    /// A second trigger with the same run id does not enqueue the run again.
+    pub async fn trigger_with_run_id<I: Serialize>(
+        &self,
+        target: &impl Triggerable<I>,
+        input: I,
+        run_id: RunId,
+    ) -> Result<TriggerResult, WorkerError> {
+        let first = target
+            .first_task()
+            .ok_or_else(|| WorkerError::Registration("a workflow has no tasks".into()))?;
         let payload = Bytes::from(
             serde_json::to_vec(&json!({ "input": input })).map_err(WorkerError::protocol)?,
         );
         let publish = PublishMessage::build()
             .payload(payload)
-            .headers(protocol::trigger_headers(&run_id, Some(&workflow.id)))
+            .headers(protocol::trigger_headers(&run_id, target.workflow_id()))
             .message_id(format!("{run_id}:0"));
         let ack = self
             .jetstream
-            .send_publish(protocol::task_subject(&first.task_id), publish)
+            .send_publish(protocol::task_subject(first), publish)
             .await
             .map_err(WorkerError::nats)?
             .await

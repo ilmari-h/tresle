@@ -5,3 +5,4 @@ dist/
 target/
 packages/worker/native/
 packages/worker/npm/
+tests/fixtures/parity/*.trace.json

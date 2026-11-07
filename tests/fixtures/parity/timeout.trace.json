@@ -1,0 +1,73 @@
+[
+  {
+    "ack": "task_slow",
+    "body": "+TERM",
+    "delivery": 1
+  },
+  {
+    "body": {
+      "at": "$AT",
+      "attempt": 1,
+      "node": {
+        "nodeId": "run:0",
+        "step": 0,
+        "taskId": "slow"
+      },
+      "status": "failed"
+    },
+    "headers": {
+      "Nats-Expected-Last-Subject-Sequence": "0"
+    },
+    "subject": "tresle.history.run.0"
+  },
+  {
+    "body": {
+      "at": "$AT",
+      "attempt": 1,
+      "eventId": "run:0:1:task_started",
+      "input": 1,
+      "node": {
+        "nodeId": "run:0",
+        "step": 0,
+        "taskId": "slow"
+      },
+      "runId": "run",
+      "type": "task_started"
+    },
+    "headers": {
+      "Nats-Expected-Last-Subject-Sequence": "0"
+    },
+    "subject": "tresle.history.run.event.run:0:1:task_started"
+  },
+  {
+    "body": {
+      "at": "$AT",
+      "attempt": 1,
+      "error": {
+        "message": "The operation timed out",
+        "name": "TimeoutError"
+      },
+      "input": 1,
+      "node": {
+        "nodeId": "run:0",
+        "step": 0,
+        "taskId": "slow"
+      },
+      "status": "failed"
+    },
+    "headers": {
+      "Nats-Expected-Last-Subject-Sequence": "0"
+    },
+    "subject": "tresle.result.run.0"
+  },
+  {
+    "body": {
+      "input": 1
+    },
+    "headers": {
+      "Nats-Msg-Id": "run:0",
+      "Tresle-Run-Id": "run"
+    },
+    "subject": "tresle.task.slow"
+  }
+]

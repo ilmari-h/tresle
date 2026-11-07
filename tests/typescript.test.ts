@@ -1,0 +1,313 @@
+// Behavior that exists only in the TypeScript packages: Standard Schema validation, the TS client
+// API, AbortSignal, the JS thread under the NAPI bridge, and the TS stream helpers. The engine
+// behavior is tested in packages/worker/tests, and parity.test.ts proves the TS worker and client
+// produce the same NATS traffic as the Rust ones.
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import {
+  jetstream,
+  jetstreamManager,
+  type JetStreamManager,
+  type StreamConfig,
+} from "@nats-io/jetstream";
+import { connect, nanos, nuid, type NatsConnection } from "@nats-io/transport-node";
+import { createClient, task, type AnyTask, type AnyWorkflow, type Client } from "@tresle/tasks";
+import {
+  ADVISORIES_STREAM,
+  encodeJson,
+  ensureStreams,
+  HISTORY_STREAM,
+  makeTriggerHeaders,
+  readHistory,
+  streamModeFromEnv,
+  subjects,
+  type HistoryKey,
+  type HistoryRecord,
+} from "@tresle/tasks/internal";
+import { Worker, type Registrable, type RunningWorker } from "@tresle/worker";
+import { z } from "zod";
+
+const servers = process.env.NATS_URL ?? "nats://localhost:4222";
+
+let nc: NatsConnection;
+let jsm: JetStreamManager;
+let client: Client;
+const running: RunningWorker[] = [];
+
+beforeAll(async () => {
+  client = await createClient({ servers });
+  nc = await connect({ servers });
+  jsm = await jetstreamManager(nc);
+});
+
+afterEach(async () => {
+  await Promise.all(running.splice(0).map((w) => w.stop()));
+});
+
+afterAll(async () => {
+  await client.close();
+  await nc.drain();
+});
+
+const uid = () => nuid.next().slice(-10).toLowerCase();
+
+async function start(items: readonly (AnyTask | AnyWorkflow)[], cfg: { ackWaitMs?: number } = {}) {
+  const registrations: Registrable[] = items.map((item) =>
+    item.kind === "task" ? { task: item } : { workflow: item },
+  );
+  const w = await new Worker({ servers, ...cfg }, registrations).start();
+  running.push(w);
+  return w;
+}
+
+async function waitForHistory(
+  runId: string,
+  step: HistoryKey,
+  timeoutMs = 10_000,
+): Promise<HistoryRecord> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const rec = await readHistory(jsm, runId, step);
+    if (rec) return rec;
+    await Bun.sleep(50);
+  }
+  throw new Error(`no history for ${runId}#${step} after ${timeoutMs}ms`);
+}
+
+describe("tasks", () => {
+  test("invalid task ids throw", () => {
+    expect(() => task({ id: "a.b", input: z.object({}), run: () => {} })).toThrow(
+      /invalid task id/,
+    );
+  });
+
+  test("the heartbeat keeps a short lease alive during CPU-heavy work", async () => {
+    let calls = 0;
+    const cpuHeavy = task({
+      id: `cpu-heavy-${uid()}`,
+      input: z.object({}),
+      timeoutMs: 5000,
+      run: () => {
+        calls++;
+        const deadline = performance.now() + 2500;
+        let checksum = 2166136261;
+        let iterations = 0;
+        while (performance.now() < deadline) {
+          checksum = Math.imul(checksum ^ iterations, 16777619);
+          iterations++;
+        }
+        return { checksum, iterations };
+      },
+    });
+    await start([cpuHeavy], { ackWaitMs: 900 });
+
+    const { runId } = await client.trigger(cpuHeavy, {});
+
+    const record = await waitForHistory(runId, 0);
+    expect(record).toMatchObject({ status: "completed", attempt: 1 });
+    expect(
+      record.status === "completed" && (record.output as { iterations: number }).iterations,
+    ).toBeGreaterThan(1_000_000);
+    expect(calls).toBe(1);
+  });
+
+  test("a task timeout stops heartbeats for an infinite CPU loop", async () => {
+    const taskId = `cpu-timeout-${uid()}`;
+    const proc = Bun.spawn(
+      ["bun", "run", `${import.meta.dir}/cpu-timeout-worker.ts`, taskId, servers],
+      {
+        stdout: "pipe",
+        stderr: "inherit",
+      },
+    );
+    const reader = proc.stdout.pipeThrough(new TextDecoderStream()).getReader();
+    let buffered = "";
+    const waitForLine = async (expected: string) => {
+      while (true) {
+        const newline = buffered.indexOf("\n");
+        if (newline >= 0) {
+          const line = buffered.slice(0, newline);
+          buffered = buffered.slice(newline + 1);
+          if (line === expected) return;
+          continue;
+        }
+        const { value, done } = await reader.read();
+        if (done) throw new Error(`CPU worker exited before ${expected}`);
+        buffered += value;
+      }
+    };
+
+    try {
+      await waitForLine("CPU-READY");
+      const rescue = task({
+        id: taskId,
+        input: z.object({}),
+        timeoutMs: 1000,
+        retry: { maxAttempts: 3 },
+        run: () => "rescued",
+      });
+      const { runId } = await client.trigger(rescue, {});
+      await waitForLine("CPU-START");
+      await start([rescue], { ackWaitMs: 500 });
+
+      expect(await waitForHistory(runId, 0)).toMatchObject({
+        status: "completed",
+        output: "rescued",
+        attempt: 2,
+      });
+    } finally {
+      proc.kill();
+      await proc.exited;
+    }
+  });
+
+  test("input that fails the schema fails the task without a retry", async () => {
+    let calls = 0;
+    const typed = task({
+      id: `typed-${uid()}`,
+      input: z.object({ n: z.number() }),
+      run: () => {
+        calls++;
+      },
+    });
+    await start([typed]);
+    const runId = uid();
+    await jetstream(nc).publish(subjects.task(typed.id), encodeJson({ input: { n: "x" } }), {
+      headers: makeTriggerHeaders(runId),
+    });
+
+    expect(await waitForHistory(runId, 0)).toMatchObject({
+      status: "failed",
+      error: { name: "InputValidationError" },
+      attempt: 1,
+    });
+    expect(calls).toBe(0);
+  });
+
+  test("the client validates input before it publishes", async () => {
+    const typed = task({
+      id: `typed2-${uid()}`,
+      input: z.object({ n: z.number() }),
+      run: () => {},
+    });
+    await expect(client.trigger(typed, { n: "x" as unknown as number })).rejects.toThrow(
+      /invalid input/,
+    );
+  });
+
+  test("the client triggers a task by ID without a local schema", async () => {
+    const untyped = task({
+      id: `untyped-${uid()}`,
+      input: z.object({ value: z.number() }),
+      run: ({ value }) => value + 1,
+    });
+    await start([untyped]);
+
+    const { runId } = await client.triggerTask(untyped.id, { value: 4 });
+
+    expect(await waitForHistory(runId, 0)).toMatchObject({
+      status: "completed",
+      output: 5,
+    });
+    expect(await client.getHistory(runId, 0)).toEqual(await readHistory(jsm, runId, 0));
+  });
+
+  test("a timeout aborts ctx.signal and fails the attempt", async () => {
+    let aborted = false;
+    const slow = task({
+      id: `slow-${uid()}`,
+      input: z.object({}),
+      timeoutMs: 200,
+      retry: { maxAttempts: 1 },
+      run: (_i, ctx) =>
+        new Promise<void>((resolve) => {
+          ctx.signal.addEventListener("abort", () => {
+            aborted = true;
+            resolve();
+          });
+        }),
+    });
+    await start([slow]);
+
+    const { runId } = await client.trigger(slow, {});
+
+    expect(await waitForHistory(runId, 0)).toMatchObject({
+      status: "failed",
+      error: { name: "TimeoutError" },
+    });
+    expect(aborted).toBeTrue();
+  });
+});
+
+describe("worker", () => {
+  test("an invalid limit throws", () => {
+    const t = task({ id: `bad-limit-${uid()}`, input: z.object({}), run: () => {} });
+    expect(() => new Worker({}, [{ task: t, concurrency: 0 }])).toThrow(/concurrency/);
+    expect(() => new Worker({}, [{ task: t, concurrency: 1.5 }])).toThrow(/concurrency/);
+  });
+});
+
+describe("streams", () => {
+  async function withHistoryConfig(change: Partial<StreamConfig>, body: () => Promise<void>) {
+    const original = (await jsm.streams.info(HISTORY_STREAM)).config;
+    await jsm.streams.update(HISTORY_STREAM, { ...original, ...change });
+    try {
+      await body();
+    } finally {
+      await jsm.streams.update(HISTORY_STREAM, original);
+    }
+  }
+
+  test("the client and the worker do not change a stream that exists", async () => {
+    const threeDays = nanos(3 * 24 * 60 * 60 * 1000);
+    await withHistoryConfig(
+      { max_age: threeDays, subjects: ["tresle.history.>", "ops.extra.>"] },
+      async () => {
+        const c = await createClient({ servers });
+        await c.close();
+        const t = task({ id: `noop-${uid()}`, input: z.object({}), run: () => {} });
+        await start([t]);
+
+        const cfg = (await jsm.streams.info(HISTORY_STREAM)).config;
+        expect(cfg.max_age).toBe(threeDays);
+        expect(cfg.subjects).toEqual(["tresle.history.>", "ops.extra.>"]);
+      },
+    );
+  });
+
+  test("a missing stream is created only in create mode", async () => {
+    await jsm.streams.delete(ADVISORIES_STREAM);
+    await expect(ensureStreams(jsm, "require")).rejects.toThrow(
+      /stream TRESLE_ADVISORIES does not exist/,
+    );
+    await ensureStreams(jsm, "create");
+    expect((await jsm.streams.info(ADVISORIES_STREAM)).config.subjects).toEqual([
+      subjects.maxDeliveriesAdvisory,
+    ]);
+  });
+
+  test("NODE_ENV selects the mode", () => {
+    const original = process.env.NODE_ENV;
+    try {
+      for (const [env, mode] of [
+        ["development", "create"],
+        ["test", "create"],
+        ["production", "require"],
+        [undefined, "require"],
+      ] as const) {
+        if (env === undefined) delete process.env.NODE_ENV;
+        else process.env.NODE_ENV = env;
+        expect(streamModeFromEnv()).toBe(mode);
+      }
+    } finally {
+      process.env.NODE_ENV = original;
+    }
+  });
+
+  test("a stream without the tresle subjects is rejected", async () => {
+    await withHistoryConfig({ subjects: ["ops.other.>"] }, async () => {
+      await expect(createClient({ servers })).rejects.toThrow(
+        /stream TRESLE_HISTORY is not compatible/,
+      );
+    });
+  });
+});

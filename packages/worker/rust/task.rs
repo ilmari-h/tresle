@@ -132,24 +132,55 @@ pub struct Workflow<I, O> {
     marker: PhantomData<fn(I) -> O>,
 }
 
+/// A task or a workflow that a workflow can run as one of its parts.
+pub trait Composable<I, O> {
+    #[doc(hidden)]
+    fn workflow_steps(&self) -> Vec<WorkflowStep>;
+}
+
+impl<I, O> Composable<I, O> for TaskRef<I, O> {
+    fn workflow_steps(&self) -> Vec<WorkflowStep> {
+        vec![WorkflowStep {
+            task_id: self.id.clone(),
+            workflow_path: vec![],
+        }]
+    }
+}
+
+impl<I, O> Composable<I, O> for &Task<I, O> {
+    fn workflow_steps(&self) -> Vec<WorkflowStep> {
+        vec![WorkflowStep {
+            task_id: self.erased.id.clone(),
+            workflow_path: vec![],
+        }]
+    }
+}
+
+impl<I, O> Composable<I, O> for Workflow<I, O> {
+    fn workflow_steps(&self) -> Vec<WorkflowStep> {
+        self.steps.clone()
+    }
+}
+
+impl<I, O> Composable<I, O> for &Workflow<I, O> {
+    fn workflow_steps(&self) -> Vec<WorkflowStep> {
+        self.steps.clone()
+    }
+}
+
 impl<I, O> Workflow<I, O> {
-    pub fn new(id: impl AsRef<str>, first: TaskRef<I, O>) -> Result<Self, IdError> {
+    pub fn new(id: impl AsRef<str>, first: impl Composable<I, O>) -> Result<Self, IdError> {
         let id = WorkflowId::try_from(id.as_ref())?;
+        let steps = nest(&id, first.workflow_steps());
         Ok(Self {
-            steps: vec![WorkflowStep {
-                task_id: first.id,
-                workflow_path: vec![id.clone()],
-            }],
             id,
+            steps,
             marker: PhantomData,
         })
     }
 
-    pub fn then<N>(mut self, next: TaskRef<O, N>) -> Workflow<I, N> {
-        self.steps.push(WorkflowStep {
-            task_id: next.id,
-            workflow_path: vec![self.id.clone()],
-        });
+    pub fn then<N>(mut self, next: impl Composable<O, N>) -> Workflow<I, N> {
+        self.steps.extend(nest(&self.id, next.workflow_steps()));
         Workflow {
             id: self.id,
             steps: self.steps,
@@ -171,6 +202,54 @@ impl<I, O> Workflow<I, O> {
     }
 }
 
+// Each `workflow_path` lists the workflows from the outermost to the innermost.
+fn nest(id: &WorkflowId, steps: Vec<WorkflowStep>) -> Vec<WorkflowStep> {
+    steps
+        .into_iter()
+        .map(|step| WorkflowStep {
+            task_id: step.task_id,
+            workflow_path: std::iter::once(id.clone())
+                .chain(step.workflow_path)
+                .collect(),
+        })
+        .collect()
+}
+
+/// A task or a workflow that a client can trigger.
+pub trait Triggerable<I> {
+    #[doc(hidden)]
+    fn first_task(&self) -> Option<&TaskId>;
+    #[doc(hidden)]
+    fn workflow_id(&self) -> Option<&WorkflowId>;
+}
+
+impl<I, O> Triggerable<I> for Task<I, O> {
+    fn first_task(&self) -> Option<&TaskId> {
+        Some(&self.erased.id)
+    }
+    fn workflow_id(&self) -> Option<&WorkflowId> {
+        None
+    }
+}
+
+impl<I, O> Triggerable<I> for TaskRef<I, O> {
+    fn first_task(&self) -> Option<&TaskId> {
+        Some(&self.id)
+    }
+    fn workflow_id(&self) -> Option<&WorkflowId> {
+        None
+    }
+}
+
+impl<I, O> Triggerable<I> for Workflow<I, O> {
+    fn first_task(&self) -> Option<&TaskId> {
+        self.steps.first().map(|step| &step.task_id)
+    }
+    fn workflow_id(&self) -> Option<&WorkflowId> {
+        Some(&self.id)
+    }
+}
+
 #[doc(hidden)]
 pub(crate) enum RegistrationItem {
     Task {
@@ -185,4 +264,46 @@ pub(crate) enum RegistrationItem {
 
 pub struct Registration {
     pub(crate) item: RegistrationItem,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn paths<I, O>(workflow: &Workflow<I, O>) -> Vec<(String, Vec<String>)> {
+        workflow
+            .steps
+            .iter()
+            .map(|step| {
+                (
+                    step.task_id.to_string(),
+                    step.workflow_path.iter().map(ToString::to_string).collect(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn nested_workflows_list_paths_from_the_root() {
+        let a = TaskRef::<i64, i64>::new("a").unwrap();
+        let b = TaskRef::<i64, i64>::new("b").unwrap();
+        let inner = Workflow::new("inner", a.clone()).unwrap().then(b.clone());
+        let middle = Workflow::new("middle", inner).unwrap();
+        let root = Workflow::new("root", a).unwrap().then(middle).then(b);
+        assert_eq!(
+            paths(&root),
+            [
+                ("a".into(), vec!["root".into()]),
+                (
+                    "a".into(),
+                    vec!["root".into(), "middle".into(), "inner".into()]
+                ),
+                (
+                    "b".into(),
+                    vec!["root".into(), "middle".into(), "inner".into()]
+                ),
+                ("b".into(), vec!["root".into()]),
+            ]
+        );
+    }
 }

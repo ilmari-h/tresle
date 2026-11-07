@@ -16,8 +16,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
-      - run: cargo test -p tresle-worker --lib --all-features
       - run: docker compose up -d
+      - run: cargo test -p tresle-worker --all-features
       - run: bun run native:build
       - run: bun test
 

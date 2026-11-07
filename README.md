@@ -123,7 +123,7 @@ let running = Worker::new(
 ).start().await?;
 
 let client = Client::connect(config).await?;
-client.trigger_workflow(&workflow_to_trigger, AddInput { a: 1, b: 2 }).await?;
+client.trigger(&workflow_to_trigger, AddInput { a: 1, b: 2 }).await?;
 ```
 
 See the complete runnable [Rust example](./examples/rust/src/main.rs).
@@ -234,4 +234,8 @@ bun run --cwd examples/typescript/basic trigger
 1. Start NATS: `docker compose up -d`.
 2. Install: `bun install`.
 3. Type-check: `bun run typecheck`.
-4. Test: `bun test`. The tests need NATS on `NATS_URL`, default `nats://localhost:4222`. `bun test` sets `NODE_ENV=test`, so the tests create the streams.
+4. Test the engine: `bun run test:rust`. The Rust tests in `packages/worker/tests` cover workflows, retries, timeouts, concurrency, the reaper, and the streams.
+5. Test the TypeScript packages: `bun run test`. `tests/parity.test.ts` runs the scenarios in `tests/fixtures/parity` and compares the NATS traffic to the traces of the Rust worker and client. The other TypeScript tests cover only TypeScript behavior.
+6. Run the stress test: `bun run test:stress`.
+
+All tests need NATS on `NATS_URL`, default `nats://localhost:4222`. After a change to the engine traffic, write new traces with `TRESLE_UPDATE_TRACES=1 cargo test -p tresle-worker --test parity`.

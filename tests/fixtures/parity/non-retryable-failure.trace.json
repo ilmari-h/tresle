@@ -1,0 +1,138 @@
+[
+  {
+    "ack": "task_bad",
+    "body": "+TERM",
+    "delivery": 1
+  },
+  {
+    "body": {
+      "at": "$AT",
+      "attempt": 1,
+      "node": {
+        "nodeId": "run:0",
+        "parentWorkflowId": "wf",
+        "step": 0,
+        "taskId": "bad",
+        "workflowPath": [
+          "wf"
+        ]
+      },
+      "status": "failed"
+    },
+    "headers": {
+      "Nats-Expected-Last-Subject-Sequence": "0"
+    },
+    "subject": "tresle.history.run.0"
+  },
+  {
+    "body": {
+      "at": "$AT",
+      "attempt": 1,
+      "eventId": "run:0:1:task_started",
+      "input": 1,
+      "node": {
+        "nodeId": "run:0",
+        "parentWorkflowId": "wf",
+        "step": 0,
+        "taskId": "bad",
+        "workflowPath": [
+          "wf"
+        ]
+      },
+      "runId": "run",
+      "type": "task_started"
+    },
+    "headers": {
+      "Nats-Expected-Last-Subject-Sequence": "0"
+    },
+    "subject": "tresle.history.run.event.run:0:1:task_started"
+  },
+  {
+    "body": {
+      "at": "$AT",
+      "eventId": "run:wf:workflow_failed",
+      "failedNodeId": "run:0",
+      "runId": "run",
+      "type": "workflow_failed",
+      "workflowId": "wf"
+    },
+    "headers": {
+      "Nats-Expected-Last-Subject-Sequence": "0"
+    },
+    "subject": "tresle.history.run.event.run:wf:workflow_failed"
+  },
+  {
+    "body": {
+      "at": "$AT",
+      "eventId": "run:wf:workflow_started",
+      "input": 1,
+      "runId": "run",
+      "type": "workflow_started",
+      "workflowId": "wf",
+      "workflowPath": [
+        "wf"
+      ]
+    },
+    "headers": {
+      "Nats-Expected-Last-Subject-Sequence": "0"
+    },
+    "subject": "tresle.history.run.event.run:wf:workflow_started"
+  },
+  {
+    "body": {
+      "nodes": [
+        {
+          "nodeId": "run:0",
+          "parentWorkflowId": "wf",
+          "step": 0,
+          "taskId": "bad",
+          "workflowPath": [
+            "wf"
+          ]
+        }
+      ],
+      "workflowId": "wf"
+    },
+    "headers": {
+      "Nats-Expected-Last-Subject-Sequence": "0"
+    },
+    "subject": "tresle.plan.run"
+  },
+  {
+    "body": {
+      "at": "$AT",
+      "attempt": 1,
+      "error": {
+        "message": "nope",
+        "name": "NonRetryableError"
+      },
+      "input": 1,
+      "node": {
+        "nodeId": "run:0",
+        "parentWorkflowId": "wf",
+        "step": 0,
+        "taskId": "bad",
+        "workflowPath": [
+          "wf"
+        ]
+      },
+      "status": "failed"
+    },
+    "headers": {
+      "Nats-Expected-Last-Subject-Sequence": "0"
+    },
+    "subject": "tresle.result.run.0"
+  },
+  {
+    "body": {
+      "input": 1
+    },
+    "headers": {
+      "Nats-Msg-Id": "run:0",
+      "Tresle-Run-Id": "run",
+      "Tresle-Workflow": "wf",
+      "Tresle-Workflow-Start": "true"
+    },
+    "subject": "tresle.task.bad"
+  }
+]

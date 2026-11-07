@@ -1,0 +1,115 @@
+[
+  {
+    "ack": "task_always",
+    "body": "-NAK {\"delay\":10000000}",
+    "delivery": 1
+  },
+  {
+    "ack": "task_always",
+    "body": "+TERM",
+    "delivery": 2
+  },
+  {
+    "body": {
+      "at": "$AT",
+      "attempt": 2,
+      "node": {
+        "nodeId": "run:0",
+        "step": 0,
+        "taskId": "always"
+      },
+      "status": "failed"
+    },
+    "headers": {
+      "Nats-Expected-Last-Subject-Sequence": "0"
+    },
+    "subject": "tresle.history.run.0"
+  },
+  {
+    "body": {
+      "at": "$AT",
+      "attempt": 1,
+      "eventId": "run:0:1:task_retrying",
+      "node": {
+        "nodeId": "run:0",
+        "step": 0,
+        "taskId": "always"
+      },
+      "runId": "run",
+      "type": "task_retrying"
+    },
+    "headers": {
+      "Nats-Expected-Last-Subject-Sequence": "0"
+    },
+    "subject": "tresle.history.run.event.run:0:1:task_retrying"
+  },
+  {
+    "body": {
+      "at": "$AT",
+      "attempt": 1,
+      "eventId": "run:0:1:task_started",
+      "input": 1,
+      "node": {
+        "nodeId": "run:0",
+        "step": 0,
+        "taskId": "always"
+      },
+      "runId": "run",
+      "type": "task_started"
+    },
+    "headers": {
+      "Nats-Expected-Last-Subject-Sequence": "0"
+    },
+    "subject": "tresle.history.run.event.run:0:1:task_started"
+  },
+  {
+    "body": {
+      "at": "$AT",
+      "attempt": 2,
+      "eventId": "run:0:2:task_started",
+      "input": 1,
+      "node": {
+        "nodeId": "run:0",
+        "step": 0,
+        "taskId": "always"
+      },
+      "runId": "run",
+      "type": "task_started"
+    },
+    "headers": {
+      "Nats-Expected-Last-Subject-Sequence": "0"
+    },
+    "subject": "tresle.history.run.event.run:0:2:task_started"
+  },
+  {
+    "body": {
+      "at": "$AT",
+      "attempt": 2,
+      "error": {
+        "message": "boom",
+        "name": "Error"
+      },
+      "input": 1,
+      "node": {
+        "nodeId": "run:0",
+        "step": 0,
+        "taskId": "always"
+      },
+      "status": "failed"
+    },
+    "headers": {
+      "Nats-Expected-Last-Subject-Sequence": "0"
+    },
+    "subject": "tresle.result.run.0"
+  },
+  {
+    "body": {
+      "input": 1
+    },
+    "headers": {
+      "Nats-Msg-Id": "run:0",
+      "Tresle-Run-Id": "run"
+    },
+    "subject": "tresle.task.always"
+  }
+]

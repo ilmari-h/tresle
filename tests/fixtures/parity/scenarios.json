@@ -1,0 +1,85 @@
+[
+  {
+    "name": "single-task",
+    "tasks": [{ "name": "add", "behavior": "add_one" }],
+    "target": "add",
+    "input": 1
+  },
+  {
+    "name": "two-step-workflow",
+    "tasks": [
+      { "name": "add", "behavior": "add_one" },
+      { "name": "double", "behavior": "double" }
+    ],
+    "workflows": [{ "name": "wf", "steps": ["add", "double"] }],
+    "target": "wf",
+    "input": 1
+  },
+  {
+    "name": "nested-workflow",
+    "tasks": [
+      { "name": "add", "behavior": "add_one" },
+      { "name": "double", "behavior": "double" }
+    ],
+    "workflows": [
+      { "name": "inner", "steps": ["add"] },
+      { "name": "middle", "steps": ["inner", "double"] },
+      { "name": "outer", "steps": ["middle", "add"] }
+    ],
+    "target": "outer",
+    "input": 1
+  },
+  {
+    "name": "retry-then-success",
+    "tasks": [
+      {
+        "name": "flaky",
+        "behavior": "fail_times",
+        "times": 2,
+        "retry": { "maxAttempts": 3, "initialDelayMs": 10 }
+      }
+    ],
+    "target": "flaky",
+    "input": 1
+  },
+  {
+    "name": "non-retryable-failure",
+    "tasks": [{ "name": "bad", "behavior": "fail_non_retryable" }],
+    "workflows": [{ "name": "wf", "steps": ["bad"] }],
+    "target": "wf",
+    "input": 1
+  },
+  {
+    "name": "last-attempt-fails",
+    "tasks": [
+      {
+        "name": "always",
+        "behavior": "fail_times",
+        "times": 99,
+        "retry": { "maxAttempts": 2, "initialDelayMs": 10 }
+      }
+    ],
+    "target": "always",
+    "input": 1
+  },
+  {
+    "name": "timeout",
+    "tasks": [
+      {
+        "name": "slow",
+        "behavior": "sleep_past_timeout",
+        "timeoutMs": 100,
+        "retry": { "maxAttempts": 1 }
+      }
+    ],
+    "target": "slow",
+    "input": 1
+  },
+  {
+    "name": "duplicate-trigger",
+    "tasks": [{ "name": "add", "behavior": "add_one" }],
+    "target": "add",
+    "input": 1,
+    "duplicate": true
+  }
+]

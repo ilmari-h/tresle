@@ -11,6 +11,8 @@
     "typecheck": "tsc -p .",
     "native:build": "bun run --cwd packages/worker build:native:debug",
     "test": "bun run native:build && bun test",
+    "test:rust": "cargo test -p tresle-worker --all-features",
+    "test:stress": "cargo test -p tresle-worker --test stress -- --ignored --nocapture",
     "admin:dev": "bun run --cwd apps/admin dev",
     "admin:start": "bun run --cwd apps/admin start",
     "lint": "eslint . && prettier --check .",

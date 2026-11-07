@@ -4,7 +4,8 @@ mod error;
 mod history;
 mod id;
 mod model;
-mod protocol;
+#[doc(hidden)]
+pub mod protocol;
 mod result_store;
 mod run_plan;
 mod task;
@@ -25,5 +26,5 @@ pub use protocol::RunTaskNode;
 pub use result_store::{
     NatsResultsStore, ResultKey, ResultsStore, ResultsStoreError, TaskOutcome, TaskResult,
 };
-pub use task::{Registration, Task, TaskRef, Workflow};
+pub use task::{Composable, Registration, Task, TaskRef, Triggerable, Workflow};
 pub use worker::{RunningWorker, Worker};

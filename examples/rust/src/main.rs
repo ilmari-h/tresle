@@ -117,7 +117,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let client = Client::connect(config).await?;
 
     let trigger = client
-        .trigger_workflow(
+        .trigger(
             &workflow_to_trigger,
             ResearchRequest {
                 topic: "async Rust".into(),
