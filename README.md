@@ -3,13 +3,13 @@
   <h1><code>tresle</code></h1>
 </div>
 
-Tresle (a deliberate misspelling of *trestle*) is a framework for orchestrating durable workflows and background tasks.
+Tresle (a deliberate misspelling of *trestle*) is solution for durable workflows and background tasks that you can self-host.
 It is built on top of NATS JetStream.
 
 **Features:**
-- Scales with your infrastructure
-  - Run everything on your own infrastrucutre
+- Easy to self-host and run on your existing infra
   - Scale as far as needed by scaling your NATS deployment and your worker instances
+  - API keys, environment variables and other secrets never have to leave your network
 - Background tasks
   - Trigger tasks from application code to run in the background
     - You can use Rust or TypeScript bindings, or by calling NATS JetStream directly
@@ -24,7 +24,7 @@ It is built on top of NATS JetStream.
   - Task execution starts milliseconds from invocation
 - Fine-grained control over your worker fleet
   - Configure dedicated workers for specific tasks
-  - E.g. you can setup a dedicated worker for computationally heavy tasks on a more powerful machine
+    - E.g. you can setup a dedicated worker for computationally heavy tasks on a more powerful machine
 
 ## Use
 
