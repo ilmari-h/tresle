@@ -1,12 +1,12 @@
 use crate::{
     RunId, TaskId, WorkflowId,
     config::{AuthConfig, StreamMode, WorkerConfig},
-    error::{ErrorInfo, TaskError, WorkerError},
+    error::{TaskError, WorkerError},
     history::{NatsHistoryStore, ResultReceipt, ResultStatus},
     model::TaskContext,
     protocol::{
-        self, ADVISORIES_STREAM, HISTORY_STREAM, IncomingTaskHeaders, PLANS_STREAM,
-        REAPER_CONSUMER, RESULTS_STREAM, RunTaskNode, TASKS_STREAM,
+        self, ADVISORIES_STREAM, HISTORY_STREAM, IncomingTaskHeaders, PLANS_STREAM, RESULTS_STREAM,
+        RunTaskNode, TASKS_STREAM,
     },
     result_store::{NatsResultsStore, ResultKey, ResultsStore, TaskOutcome, TaskResult},
     run_plan::{NatsRunPlanStore, RunPlan},
@@ -26,9 +26,11 @@ use std::{collections::HashMap, sync::Arc, time::Duration};
 use tokio::{sync::Mutex, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 
+mod reaper;
+
+use reaper::Reaper;
+
 const PULL_EXPIRES: Duration = Duration::from_secs(2);
-const REAPER_MAX_DELIVER: i64 = 20;
-const REAPER_RETRY_DELAY: Duration = Duration::from_secs(5);
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 #[derive(Clone, Debug, Serialize)]
@@ -77,8 +79,11 @@ impl Worker {
     }
 
     pub async fn start(self) -> Result<RunningWorker, WorkerError> {
+        // Reject a bad config or registration list before connecting.
         self.config.validate().map_err(WorkerError::Config)?;
         validate_registrations(&self.registrations)?;
+
+        // Split the registrations into tasks to consume and workflows to expand.
         let mut task_registrations = Vec::new();
         let mut workflows = HashMap::new();
         for registration in self.registrations {
@@ -91,6 +96,8 @@ impl Worker {
                 }
             }
         }
+
+        // Connect to NATS and create or check the streams.
         let client = connect(&self.config).await?;
         let context = jetstream::new(client.clone());
         if let Err(error) = ensure_streams(&context, self.config.stream_mode()).await {
@@ -98,6 +105,7 @@ impl Worker {
             return Err(error);
         }
 
+        // Build the shared state that every pull loop uses.
         let results_store = Arc::new(NatsResultsStore::new(context.clone()));
         let history_store = NatsHistoryStore::new(context.clone());
         let run_plan_store = NatsRunPlanStore::new(context.clone());
@@ -112,15 +120,20 @@ impl Worker {
             stop: CancellationToken::new(),
             log: self.log,
         });
-        let mut loops = Vec::new();
-        setup_reaper(&engine, &mut loops).await?;
 
+        // Start the reaper. It fails task messages that use all their deliveries.
+        let mut loops = Vec::new();
+        loops.push(Reaper::start(&engine).await?);
+
+        // Collect the workflow and task names for the startup log line.
         let mut summary = engine
             .workflows
             .keys()
             .map(|id| format!("workflow:{id}"))
             .collect::<Vec<_>>();
         summary.sort();
+
+        // Create or update each task's shared consumer, then start its pull loops.
         for (task, concurrency) in task_registrations {
             let name = protocol::task_consumer(&task.id);
             let consumer = upsert_consumer(
@@ -132,6 +145,8 @@ impl Worker {
             )
             .await?;
             summary.push(format!("task:{} x{concurrency}", task.id));
+
+            // Start one loop per concurrency slot. Each loop runs one message at a time.
             for _ in 0..concurrency {
                 let engine = engine.clone();
                 let task = task.clone();
@@ -147,6 +162,7 @@ impl Worker {
             }
         }
 
+        // Log the registrations and return a handle that stops all loops.
         engine.info(format!("tresle worker started: {}", summary.join(", ")));
         Ok(RunningWorker {
             inner: Arc::new(RunningWorkerInner {
@@ -404,31 +420,6 @@ async fn upsert_consumer(
     }
 }
 
-async fn setup_reaper(
-    engine: &Arc<Engine>,
-    loops: &mut Vec<JoinHandle<()>>,
-) -> Result<(), WorkerError> {
-    let consumer = upsert_consumer(
-        engine,
-        ADVISORIES_STREAM,
-        REAPER_CONSUMER,
-        None,
-        REAPER_MAX_DELIVER,
-    )
-    .await?;
-    let engine = engine.clone();
-    loops.push(tokio::spawn(async move {
-        pull_loop(
-            engine,
-            REAPER_CONSUMER.into(),
-            consumer,
-            |engine, message| async move { reap(engine, message).await },
-        )
-        .await;
-    }));
-    Ok(())
-}
-
 async fn pull_loop<F, Fut>(engine: Arc<Engine>, name: String, consumer: PullConsumer, handle: F)
 where
     F: Fn(Arc<Engine>, jetstream::Message) -> Fut + Send + Sync + 'static,
@@ -570,7 +561,10 @@ enum PredecessorOutput {
 
 enum ResolveExecution {
     Ready(TaskExecution),
-    WorkflowUnavailable(WorkflowId),
+    WorkflowUnavailable {
+        run_id: RunId,
+        workflow_id: WorkflowId,
+    },
     PlanUnavailable(RunId),
     Invalid(String),
 }
@@ -600,7 +594,10 @@ async fn resolve_execution(
                 return Ok(resolve_workflow_execution(run_id, plan, 0, task_id, true));
             }
             let Some(steps) = engine.workflows.get(&workflow_id) else {
-                return Ok(ResolveExecution::WorkflowUnavailable(workflow_id));
+                return Ok(ResolveExecution::WorkflowUnavailable {
+                    run_id,
+                    workflow_id,
+                });
             };
             let Some(first) = steps.first() else {
                 return Ok(ResolveExecution::Invalid(format!(
@@ -727,7 +724,7 @@ async fn execute_task(
     };
     let execution = match resolve_execution(&engine, &task.id, headers).await? {
         ResolveExecution::Ready(execution) => execution,
-        ResolveExecution::WorkflowUnavailable(workflow_id) => {
+        ResolveExecution::WorkflowUnavailable { workflow_id, .. } => {
             engine.warn(format!(
                 "worker cannot expand workflow \"{workflow_id}\" for task \"{}\"; requeuing",
                 task.id
@@ -1181,116 +1178,6 @@ async fn append_workflow_terminal(
         event["failedNodeId"] = json!(node_id);
     }
     append_event(engine, event).await
-}
-
-#[derive(Deserialize)]
-struct Advisory {
-    stream_seq: u64,
-    deliveries: u32,
-}
-
-async fn reap(engine: Arc<Engine>, message: jetstream::Message) -> Result<(), WorkerError> {
-    let result: Result<(), WorkerError> = async {
-        let advisory: Advisory =
-            serde_json::from_slice(&message.payload).map_err(WorkerError::protocol)?;
-        let stream = engine
-            .context
-            .get_stream(TASKS_STREAM)
-            .await
-            .map_err(WorkerError::nats)?;
-        if let Ok(stored) = stream.get_raw_message(advisory.stream_seq).await {
-            let task_id = stored
-                .subject
-                .strip_prefix("tresle.task.")
-                .ok_or_else(|| WorkerError::protocol("a stored task has an invalid subject"))?
-                .parse::<TaskId>()
-                .map_err(WorkerError::protocol)?;
-            let headers = IncomingTaskHeaders::read(Some(&stored.headers))?;
-            let execution = match resolve_execution(&engine, &task_id, headers).await? {
-                ResolveExecution::Ready(execution) => execution,
-                ResolveExecution::WorkflowUnavailable(workflow_id) => {
-                    return Err(WorkerError::protocol(format!(
-                        "worker cannot expand workflow \"{workflow_id}\""
-                    )));
-                }
-                ResolveExecution::PlanUnavailable(run_id) => {
-                    return Err(WorkerError::protocol(format!(
-                        "worker cannot find the run plan for \"{run_id}\""
-                    )));
-                }
-                ResolveExecution::Invalid(error) => {
-                    return Err(WorkerError::protocol(error));
-                }
-            };
-            let input = if execution.is_workflow_step() {
-                match load_predecessor_output(
-                    &engine.history_store,
-                    engine.results_store.as_ref(),
-                    &execution,
-                )
-                .await?
-                {
-                    PredecessorOutput::Ready(output) => output,
-                    PredecessorOutput::Pending(reason) | PredecessorOutput::Invalid(reason) => {
-                        return Err(WorkerError::protocol(reason));
-                    }
-                }
-            } else {
-                let envelope: TaskInputEnvelope =
-                    serde_json::from_slice(&stored.payload).map_err(WorkerError::protocol)?;
-                envelope.input
-            };
-            let key = ResultKey::for_step(execution.run_id(), execution.step());
-            let result = TaskResult {
-                input,
-                outcome: TaskOutcome::Failed {
-                    error: ErrorInfo {
-                        name: "MaxDeliveriesExceeded".into(),
-                        message: format!("no result after {} deliveries", advisory.deliveries),
-                    },
-                },
-                attempt: advisory.deliveries,
-                at: now(),
-                node: Some(execution.node()),
-            };
-            let stored_result = commit_result(&engine, &key, result).await?;
-            match stored_result.outcome {
-                TaskOutcome::Completed { .. } => {
-                    enqueue_next(&engine, &execution).await?;
-                }
-                TaskOutcome::Failed { .. } => {
-                    if let Some(workflow_id) = execution.workflow_id() {
-                        let failed_node_id = execution.node().node_id;
-                        append_workflow_terminal(
-                            &engine,
-                            execution.run_id(),
-                            workflow_id,
-                            "workflow_failed",
-                            Some(&failed_node_id),
-                        )
-                        .await?;
-                    }
-                }
-            }
-            stream
-                .delete_message(advisory.stream_seq)
-                .await
-                .map_err(WorkerError::nats)?;
-        }
-        message.double_ack().await.map_err(WorkerError::nats)?;
-        Ok(())
-    }
-    .await;
-    if let Err(error) = result {
-        engine.error(format!(
-            "reaper: could not handle advisory, retrying: {error}"
-        ));
-        message
-            .ack_with(AckKind::Nak(Some(REAPER_RETRY_DELAY)))
-            .await
-            .map_err(WorkerError::nats)?;
-    }
-    Ok(())
 }
 
 fn now() -> String {
