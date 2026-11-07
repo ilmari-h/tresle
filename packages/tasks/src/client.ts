@@ -9,7 +9,7 @@ import {
   assertValidRunId,
   encodeJson,
   ensureStreams,
-  makeHeaders,
+  makeTriggerHeaders,
   msgIds,
   readHistory,
   subjects,
@@ -121,13 +121,7 @@ async function triggerTaskById(
   assertTriggerId("task", id);
   const ack = await js.publish(subjects.task(id), encodeJson({ input }), {
     msgID: msgIds.step(runId, 0),
-    headers: makeHeaders({
-      runId,
-      // TODO: Doesn't the worker know this? do we need to pass this in
-      step: 0,
-      node: { nodeId: `${runId}:0`, step: 0, taskId: id },
-      next: [],
-    }),
+    headers: makeTriggerHeaders(runId),
   });
   return { runId, enqueued: !ack.duplicate };
 }
@@ -147,12 +141,7 @@ async function trigger(
   if (target.kind === "task") {
     const ack = await js.publish(subjects.task(target.id), encodeJson({ input }), {
       msgID: msgIds.step(runId, 0),
-      headers: makeHeaders({
-        runId,
-        step: 0,
-        node: { nodeId: `${runId}:0`, step: 0, taskId: target.id },
-        next: [],
-      }),
+      headers: makeTriggerHeaders(runId),
     });
     return { runId, enqueued: !ack.duplicate };
   }
@@ -169,14 +158,7 @@ async function publishWorkflowStart(
 ): Promise<TriggerResult> {
   const ack = await js.publish(subjects.task(firstTaskId), encodeJson({ input }), {
     msgID: msgIds.step(runId, 0),
-    headers: makeHeaders({
-      runId,
-      step: 0,
-      workflowId,
-      workflowStart: true,
-      node: { nodeId: `${runId}:0`, step: 0, taskId: firstTaskId },
-      next: [],
-    }),
+    headers: makeTriggerHeaders(runId, workflowId),
   });
   return { runId, enqueued: !ack.duplicate };
 }

@@ -129,7 +129,7 @@ See the complete runnable [Rust example](./examples/rust/src/main.rs).
 
 ### NATS JetStream
 
-Any JetStream client can invoke a registered task. Publish the input envelope to the task subject with a run ID, step number, node description, and unique message ID. Wait for the JetStream publish acknowledgement. Its `duplicate` field tells you whether the server accepted a new run.
+Any JetStream client can invoke a registered task. Publish the input envelope to the task subject with a run ID and unique message ID. Wait for the JetStream publish acknowledgement. Its `duplicate` field tells you whether the server accepted a new run.
 
 ```text
 subject: tresle.task.sum
@@ -137,14 +137,12 @@ subject: tresle.task.sum
 headers:
   Nats-Msg-Id: run-123:0
   Tresle-Run-Id: run-123
-  Tresle-Step: 0
-  Tresle-Node: {"nodeId":"run-123:0","step":0,"taskId":"sum"}
 
 payload:
   {"input":{"a":1,"b":2}}
 ```
 
-To start a registered workflow, publish to its first task subject. Add the workflow ID and the explicit workflow-start marker:
+To start a registered workflow, publish to its first task subject. Add the workflow ID and the explicit workflow-start marker. The worker stores the immutable run plan before it executes the first task.
 
 ```text
 subject: tresle.task.sum
@@ -152,10 +150,8 @@ subject: tresle.task.sum
 headers:
   Nats-Msg-Id: run-123:0
   Tresle-Run-Id: run-123
-  Tresle-Step: 0
   Tresle-Workflow: our-workflow
   Tresle-Workflow-Start: true
-  Tresle-Node: {"nodeId":"run-123:0","step":0,"taskId":"sum"}
 
 payload:
   {"input":{"a":1,"b":2}}
@@ -168,6 +164,7 @@ payload:
 | Stream `TRESLE_TASKS` | Work queue for subjects `tresle.task.<id>`. |
 | Stream `TRESLE_HISTORY` | Execution events and one terminal receipt for each task execution. |
 | Stream `TRESLE_RESULTS` | Complete task inputs and outputs or failure reasons. |
+| Stream `TRESLE_PLANS` | One immutable workflow plan for each run. |
 | Stream `TRESLE_ADVISORIES` | Work queue. Stores the `MAX_DELIVERIES` advisories of `TRESLE_TASKS`. |
 | Consumer `task_<id>` | One durable pull consumer for each registered task. |
 | Consumer `reaper` on `TRESLE_ADVISORIES` | Shared by all workers. |
@@ -191,6 +188,8 @@ nats stream add TRESLE_HISTORY --subjects 'tresle.history.>' \
   --retention limits --storage file --replicas 3 --max-age 7d --dupe-window 24h --defaults
 nats stream add TRESLE_RESULTS --subjects 'tresle.result.>' \
   --retention limits --storage file --replicas 3 --max-age 8d --dupe-window 24h --defaults
+nats stream add TRESLE_PLANS --subjects 'tresle.plan.>' \
+  --retention limits --storage file --replicas 3 --max-age 8d --dupe-window 24h --defaults
 nats stream add TRESLE_ADVISORIES --subjects '$JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES.TRESLE_TASKS.*' \
   --retention work --storage file --replicas 3 --max-age 7d --defaults
 ```
@@ -200,6 +199,7 @@ Required: the names, the subjects, and the retention. You can tune the other val
 - `--dupe-window` on `TRESLE_TASKS` sets how long a duplicate trigger or step enqueue is dropped.
 - `--max-age` on `TRESLE_HISTORY` sets how long execution events and receipts stay.
 - `--max-age` on `TRESLE_RESULTS` sets how long complete task results stay.
+- `--max-age` on `TRESLE_PLANS` sets how long workers can resolve workflow steps. Keep plans longer than task messages can remain active.
 - Keep result retention longer than history retention. A receipt must not outlive its result.
 - `--max-age` on `TRESLE_ADVISORIES` sets how long an advisory waits for a worker.
 

@@ -22,6 +22,8 @@ import {
   ensureStreams,
   HISTORY_STREAM,
   makeHeaders,
+  makeTriggerHeaders,
+  PLANS_STREAM,
   readHistory,
   readReceipt,
   streamModeFromEnv,
@@ -139,8 +141,8 @@ describe("workflows", () => {
     const receipt = await readReceipt(jsm, runId, 0);
     expect(receipt).toMatchObject({
       status: "completed",
-      resultKey: { runId, executionId: "0" },
     });
+    expect(receipt).not.toHaveProperty("resultKey");
     expect(receipt).not.toHaveProperty("input");
     expect(receipt).not.toHaveProperty("output");
     expect(await waitForHistory(runId, 1)).toMatchObject({
@@ -152,6 +154,16 @@ describe("workflows", () => {
         workflowPath: [wf.id],
         parentNodeId: `${runId}:0`,
       },
+    });
+    const storedPlan = await jsm.streams.getMessage(PLANS_STREAM, {
+      last_by_subj: subjects.plan(runId),
+    });
+    expect(storedPlan?.json()).toMatchObject({
+      workflowId: wf.id,
+      nodes: [
+        { taskId: sum.id, step: 0 },
+        { taskId: logResult.id, step: 1 },
+      ],
     });
     expect(await waitForEvent(runId, `${runId}:${wf.id}:workflow_started`)).toMatchObject({
       type: "workflow_started",
@@ -330,9 +342,47 @@ describe("workflows", () => {
     await waitForHistory(runId, 0);
     await Bun.sleep(500);
     expect(await readHistory(jsm, runId, 1)).toBeUndefined();
+    const queued = await jsm.streams.getMessage(TASKS_STREAM, {
+      last_by_subj: subjects.task(second.id),
+    });
+    expect(queued?.data.byteLength).toBe(0);
 
     await start([second]);
     expect(await waitForHistory(runId, 1)).toMatchObject({ status: "completed", output: 2 });
+  });
+
+  test("a workflow step waits for its predecessor result", async () => {
+    const id = uid();
+    const runId = `run-${id}`;
+    const workflowId = `wf-${id}`;
+    let calls = 0;
+    const second = task({
+      id: `second-${id}`,
+      input: z.object({ value: z.number() }),
+      run: () => {
+        calls++;
+      },
+    });
+    await start([second]);
+    await jetstream(nc).publish(
+      subjects.plan(runId),
+      encodeJson({
+        workflowId,
+        nodes: [
+          { nodeId: `${runId}:0`, step: 0, taskId: `first-${id}` },
+          { nodeId: `${runId}:1`, step: 1, taskId: second.id },
+        ],
+      }),
+      { expect: { lastSubjectSequence: 0 } },
+    );
+    await jetstream(nc).publish(subjects.task(second.id), new Uint8Array(), {
+      msgID: `${runId}:1`,
+      headers: makeHeaders({ runId, workflowId, step: 1 }),
+    });
+
+    await Bun.sleep(300);
+    expect(calls).toBe(0);
+    expect(await readHistory(jsm, runId, 1)).toBeUndefined();
   });
 });
 
@@ -520,12 +570,7 @@ describe("tasks", () => {
     await start([typed]);
     const runId = uid();
     await jetstream(nc).publish(subjects.task(typed.id), encodeJson({ input: { n: "x" } }), {
-      headers: makeHeaders({
-        runId,
-        step: 0,
-        node: { nodeId: `${runId}:0`, step: 0, taskId: typed.id },
-        next: [],
-      }),
+      headers: makeTriggerHeaders(runId),
     });
 
     expect(await waitForHistory(runId, 0)).toMatchObject({

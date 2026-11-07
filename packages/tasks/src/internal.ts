@@ -11,6 +11,7 @@ import { headers as natsHeaders, nanos, type MsgHdrs } from "@nats-io/transport-
 export const TASKS_STREAM = "TRESLE_TASKS";
 export const HISTORY_STREAM = "TRESLE_HISTORY";
 export const RESULTS_STREAM = "TRESLE_RESULTS";
+export const PLANS_STREAM = "TRESLE_PLANS";
 export const ADVISORIES_STREAM = "TRESLE_ADVISORIES";
 export const REAPER_CONSUMER = "reaper";
 
@@ -19,14 +20,13 @@ export const Header = {
   Step: "Tresle-Step",
   WorkflowId: "Tresle-Workflow",
   WorkflowStart: "Tresle-Workflow-Start",
-  Node: "Tresle-Node",
-  Next: "Tresle-Next",
 } as const;
 
 export const subjects = {
   task: (taskId: string) => `tresle.task.${taskId}`,
   history: (runId: string, key: HistoryKey) => `tresle.history.${runId}.${key}`,
   result: (key: ResultKey) => `tresle.result.${key.runId}.${key.executionId}`,
+  plan: (runId: string) => `tresle.plan.${runId}`,
   event: (runId: string, eventId: string) => `tresle.history.${runId}.event.${eventId}`,
   maxDeliveriesAdvisory: `$JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES.${TASKS_STREAM}.*`,
 };
@@ -43,7 +43,6 @@ export const consumerNames = {
   task: (taskId: string) => `task_${taskId}`,
 };
 
-// TODO: What happens when steps change order? We should do migrations and probably versioned workflows.
 export const msgIds = {
   step: (runId: string, step: number) => `${runId}:${step}`,
 };
@@ -76,6 +75,14 @@ export const DEFAULT_STREAMS: readonly StreamConfig[] = [
   {
     name: RESULTS_STREAM,
     subjects: ["tresle.result.>"],
+    retention: RetentionPolicy.Limits,
+    storage: StorageType.File,
+    max_age: nanos(8 * DAY_MS),
+    duplicate_window: nanos(DAY_MS),
+  },
+  {
+    name: PLANS_STREAM,
+    subjects: ["tresle.plan.>"],
     retention: RetentionPolicy.Limits,
     storage: StorageType.File,
     max_age: nanos(8 * DAY_MS),
@@ -158,8 +165,6 @@ export interface StepHeaders {
   step: number;
   workflowId?: string;
   workflowStart?: boolean;
-  node?: RunTaskNode;
-  next: RunTaskNode[];
 }
 
 export interface RunTaskNode {
@@ -196,8 +201,16 @@ export function makeHeaders(h: StepHeaders): MsgHdrs {
   hdrs.set(Header.Step, String(h.step));
   if (h.workflowId) hdrs.set(Header.WorkflowId, h.workflowId);
   if (h.workflowStart) hdrs.set(Header.WorkflowStart, "true");
-  if (h.node) hdrs.set(Header.Node, JSON.stringify(h.node));
-  if (h.next.length > 0) hdrs.set(Header.Next, JSON.stringify(h.next));
+  return hdrs;
+}
+
+export function makeTriggerHeaders(runId: string, workflowId?: string): MsgHdrs {
+  const hdrs = natsHeaders();
+  hdrs.set(Header.RunId, runId);
+  if (workflowId) {
+    hdrs.set(Header.WorkflowId, workflowId);
+    hdrs.set(Header.WorkflowStart, "true");
+  }
   return hdrs;
 }
 
@@ -209,18 +222,10 @@ export function readHeaders(hdrs: MsgHdrs | undefined): StepHeaders {
   }
   const workflowId = hdrs?.get(Header.WorkflowId) || undefined;
   const workflowStart = hdrs?.get(Header.WorkflowStart) === "true";
-  const node = parseHeaderJson<RunTaskNode>(hdrs?.get(Header.Node), Header.Node);
-  const next = parseHeaderJson<RunTaskNode[]>(hdrs?.get(Header.Next), Header.Next) ?? [];
-  return { runId, step, workflowId, workflowStart, node, next };
-}
-
-function parseHeaderJson<T>(value: string | undefined, name: string): T | undefined {
-  if (!value) return undefined;
-  try {
-    return JSON.parse(value) as T;
-  } catch {
-    throw new Error(`message has an invalid ${name} header`);
+  if (workflowId && !workflowStart && step === 0) {
+    throw new Error("a workflow continuation cannot use step zero");
   }
+  return { runId, step, workflowId, workflowStart };
 }
 
 const encoder = new TextEncoder();
@@ -252,7 +257,6 @@ export type HistoryRecord = TaskResult;
 
 export interface ResultReceipt {
   status: TaskResult["status"];
-  resultKey: ResultKey;
   attempt: number;
   at: string;
   node?: RunTaskNode;

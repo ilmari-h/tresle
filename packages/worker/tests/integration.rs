@@ -53,8 +53,8 @@ async fn a_rust_worker_executes_a_rust_task() {
     let context = jetstream::new(client.clone());
     let mut headers = HeaderMap::new();
     headers.insert("Tresle-Run-Id", run_id.as_str());
-    headers.insert("Tresle-Step", "0");
-    let node = json!({ "nodeId": format!("{run_id}:0"), "step": 0, "taskId": task_id });
+    headers.insert("Tresle-Step", "9");
+    let node = json!({ "nodeId": format!("{run_id}:9"), "step": 9, "taskId": "forged" });
     headers.insert(
         "Tresle-Node",
         serde_json::to_string(&node).unwrap().as_str(),
@@ -88,8 +88,7 @@ async fn a_rust_worker_executes_a_rust_task() {
     .await
     .unwrap();
     assert_eq!(receipt["status"], "completed");
-    assert_eq!(receipt["resultKey"]["runId"], run_id);
-    assert_eq!(receipt["resultKey"]["executionId"], "0");
+    assert!(receipt.get("resultKey").is_none());
     assert!(receipt.get("input").is_none());
     assert!(receipt.get("output").is_none());
 

@@ -11,7 +11,6 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ResultReceipt {
     pub status: ResultStatus,
-    pub result_key: ResultKey,
     pub attempt: u32,
     pub at: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -19,10 +18,9 @@ pub(crate) struct ResultReceipt {
 }
 
 impl ResultReceipt {
-    pub fn new(result_key: ResultKey, result: &TaskResult) -> Self {
+    pub fn new(result: &TaskResult) -> Self {
         Self {
             status: ResultStatus::from(&result.outcome),
-            result_key,
             attempt: result.attempt,
             at: result.at.clone(),
             node: result.node.clone(),
@@ -100,7 +98,6 @@ mod tests {
 
     #[test]
     fn receipt_has_no_result_payload() {
-        let key = ResultKey::new("run-1", "0");
         let result = TaskResult {
             input: json!({ "value": 3 }),
             outcome: TaskOutcome::Completed {
@@ -111,9 +108,9 @@ mod tests {
             node: None,
         };
 
-        let receipt = serde_json::to_value(ResultReceipt::new(key, &result)).unwrap();
+        let receipt = serde_json::to_value(ResultReceipt::new(&result)).unwrap();
         assert_eq!(receipt["status"], "completed");
-        assert_eq!(receipt["resultKey"]["executionId"], "0");
+        assert_eq!(receipt.get("resultKey"), None);
         assert_eq!(receipt.get("input"), None);
         assert_eq!(receipt.get("output"), None);
         assert_ne!(receipt, Value::Null);

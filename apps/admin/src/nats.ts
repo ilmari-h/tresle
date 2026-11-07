@@ -23,6 +23,7 @@ export interface JetStream {
  */
 export interface HistoryMessage {
   runId: string;
+  executionId?: string;
   value: ExecutionEvent | ResultReceipt;
 }
 
@@ -50,8 +51,14 @@ export async function* readHistory(
     const messages = await consumer.fetch({ max_messages: count, expires: FETCH_EXPIRES_MS });
     for await (const message of messages) {
       // Subject: tresle.history.<runId>.<rest>
-      const runId = message.subject.split(".")[2];
-      if (runId) yield { runId, value: message.json() };
+      const [, , runId, key] = message.subject.split(".");
+      if (runId) {
+        yield {
+          runId,
+          ...(key !== "event" && { executionId: key }),
+          value: message.json(),
+        };
+      }
     }
   } finally {
     await consumer.delete();

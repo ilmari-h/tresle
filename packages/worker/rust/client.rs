@@ -1,7 +1,7 @@
 use crate::{
     config::WorkerConfig,
     error::WorkerError,
-    protocol::{self, RunTaskNode, StepHeaders},
+    protocol,
     result_store::{NatsResultsStore, ResultKey, ResultsStore, TaskResult},
     task::Workflow,
     worker::{connect, ensure_streams},
@@ -61,24 +61,7 @@ impl Client {
         );
         let publish = PublishMessage::build()
             .payload(payload)
-            .headers(
-                StepHeaders {
-                    run_id: run_id.clone(),
-                    step: 0,
-                    workflow_id: Some(workflow.id.clone()),
-                    workflow_start: true,
-                    node: Some(RunTaskNode {
-                        node_id: format!("{run_id}:0"),
-                        step: 0,
-                        task_id: first.task_id.clone(),
-                        parent_workflow_id: None,
-                        workflow_path: vec![],
-                        parent_node_id: None,
-                    }),
-                    next: vec![],
-                }
-                .to_headers()?,
-            )
+            .headers(protocol::trigger_headers(&run_id, Some(&workflow.id)))
             .message_id(format!("{run_id}:0"));
         let ack = self
             .jetstream

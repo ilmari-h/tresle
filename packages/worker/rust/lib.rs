@@ -5,6 +5,7 @@ mod history;
 mod model;
 mod protocol;
 mod result_store;
+mod run_plan;
 mod task;
 mod worker;
 

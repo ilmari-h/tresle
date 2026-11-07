@@ -4,10 +4,11 @@ use crate::{
     history::{NatsHistoryStore, ResultReceipt, ResultStatus},
     model::TaskContext,
     protocol::{
-        self, ADVISORIES_STREAM, HISTORY_STREAM, REAPER_CONSUMER, RESULTS_STREAM, RunTaskNode,
-        StepHeaders, TASKS_STREAM,
+        self, ADVISORIES_STREAM, HISTORY_STREAM, IncomingTaskHeaders, PLANS_STREAM,
+        REAPER_CONSUMER, RESULTS_STREAM, RunTaskNode, TASKS_STREAM,
     },
     result_store::{NatsResultsStore, ResultKey, ResultsStore, TaskOutcome, TaskResult},
+    run_plan::{NatsRunPlanStore, RunPlan},
     task::{Registration, RegistrationItem, WorkflowStep},
 };
 use async_nats::jetstream::{
@@ -98,11 +99,13 @@ impl Worker {
 
         let results_store = Arc::new(NatsResultsStore::new(context.clone()));
         let history_store = NatsHistoryStore::new(context.clone());
+        let run_plan_store = NatsRunPlanStore::new(context.clone());
         let engine = Arc::new(Engine {
             client: client.clone(),
             context,
             results_store,
             history_store,
+            run_plan_store,
             config: self.config,
             workflows,
             stop: CancellationToken::new(),
@@ -190,6 +193,7 @@ struct Engine {
     context: jetstream::Context,
     results_store: Arc<dyn ResultsStore>,
     history_store: NatsHistoryStore,
+    run_plan_store: NatsRunPlanStore,
     config: WorkerConfig,
     workflows: HashMap<String, Vec<WorkflowStep>>,
     stop: CancellationToken,
@@ -311,6 +315,15 @@ pub(crate) async fn ensure_streams(
         StreamConfig {
             name: RESULTS_STREAM.into(),
             subjects: vec!["tresle.result.>".into()],
+            retention: RetentionPolicy::Limits,
+            storage: StorageType::File,
+            max_age: DAY * 8,
+            duplicate_window: DAY,
+            ..Default::default()
+        },
+        StreamConfig {
+            name: PLANS_STREAM.into(),
+            subjects: vec!["tresle.plan.>".into()],
             retention: RetentionPolicy::Limits,
             storage: StorageType::File,
             max_age: DAY * 8,
@@ -487,8 +500,212 @@ impl<T> FutureResult for T where
 }
 
 #[derive(Deserialize)]
-struct TaskMessage {
+struct TaskInputEnvelope {
     input: Value,
+}
+
+#[derive(Clone, Debug)]
+enum TaskExecution {
+    Standalone {
+        run_id: String,
+        task_id: String,
+    },
+    Workflow {
+        run_id: String,
+        plan: RunPlan,
+        step: u32,
+        start: bool,
+    },
+}
+
+impl TaskExecution {
+    fn run_id(&self) -> &str {
+        match self {
+            Self::Standalone { run_id, .. } | Self::Workflow { run_id, .. } => run_id,
+        }
+    }
+
+    fn step(&self) -> u32 {
+        match self {
+            Self::Standalone { .. } => 0,
+            Self::Workflow { step, .. } => *step,
+        }
+    }
+
+    fn node(&self) -> RunTaskNode {
+        match self {
+            Self::Standalone { run_id, task_id } => RunTaskNode {
+                node_id: format!("{run_id}:0"),
+                step: 0,
+                task_id: task_id.clone(),
+                parent_workflow_id: None,
+                workflow_path: vec![],
+                parent_node_id: None,
+            },
+            Self::Workflow { plan, step, .. } => plan.nodes[*step as usize].clone(),
+        }
+    }
+
+    fn workflow_id(&self) -> Option<&str> {
+        match self {
+            Self::Standalone { .. } => None,
+            Self::Workflow { plan, .. } => Some(&plan.workflow_id),
+        }
+    }
+
+    fn is_workflow_start(&self) -> bool {
+        matches!(self, Self::Workflow { start: true, .. })
+    }
+
+    fn is_workflow_step(&self) -> bool {
+        matches!(self, Self::Workflow { start: false, .. })
+    }
+}
+
+enum PredecessorOutput {
+    Ready(Value),
+    Pending(&'static str),
+    Invalid(&'static str),
+}
+
+enum ResolveExecution {
+    Ready(TaskExecution),
+    WorkflowUnavailable(String),
+    PlanUnavailable(String),
+    Invalid(String),
+}
+
+async fn resolve_execution(
+    engine: &Engine,
+    task_id: &str,
+    headers: IncomingTaskHeaders,
+) -> Result<ResolveExecution, WorkerError> {
+    match headers {
+        IncomingTaskHeaders::Standalone { run_id } => {
+            Ok(ResolveExecution::Ready(TaskExecution::Standalone {
+                run_id,
+                task_id: task_id.to_string(),
+            }))
+        }
+        IncomingTaskHeaders::WorkflowStart {
+            run_id,
+            workflow_id,
+        } => {
+            if let Some(plan) = engine.run_plan_store.get(&run_id).await? {
+                if plan.workflow_id != workflow_id {
+                    return Ok(ResolveExecution::Invalid(
+                        "a workflow start names a different workflow than its run plan".to_string(),
+                    ));
+                }
+                return Ok(resolve_workflow_execution(run_id, plan, 0, task_id, true));
+            }
+            let Some(steps) = engine.workflows.get(&workflow_id) else {
+                return Ok(ResolveExecution::WorkflowUnavailable(workflow_id));
+            };
+            let Some(first) = steps.first() else {
+                return Ok(ResolveExecution::Invalid(format!(
+                    "workflow \"{workflow_id}\" has no tasks"
+                )));
+            };
+            if first.task_id != task_id {
+                return Ok(ResolveExecution::Invalid(format!(
+                    "task \"{task_id}\" is not the first task in workflow \"{workflow_id}\""
+                )));
+            }
+            let nodes = steps
+                .iter()
+                .enumerate()
+                .map(|(step, item)| RunTaskNode {
+                    node_id: format!("{run_id}:{step}"),
+                    step: step as u32,
+                    task_id: item.task_id.clone(),
+                    parent_workflow_id: item.workflow_path.last().cloned(),
+                    workflow_path: item.workflow_path.clone(),
+                    parent_node_id: (step > 0).then(|| format!("{run_id}:{}", step - 1)),
+                })
+                .collect::<Vec<_>>();
+            let plan = engine
+                .run_plan_store
+                .put_if_absent(&run_id, RunPlan { workflow_id, nodes })
+                .await?;
+            Ok(resolve_workflow_execution(run_id, plan, 0, task_id, true))
+        }
+        IncomingTaskHeaders::WorkflowStep {
+            run_id,
+            workflow_id,
+            step,
+        } => {
+            let Some(plan) = engine.run_plan_store.get(&run_id).await? else {
+                return Ok(ResolveExecution::PlanUnavailable(run_id));
+            };
+            if plan.workflow_id != workflow_id {
+                return Ok(ResolveExecution::Invalid(
+                    "a workflow task names a different workflow than its run plan".to_string(),
+                ));
+            }
+            Ok(resolve_workflow_execution(
+                run_id, plan, step, task_id, false,
+            ))
+        }
+    }
+}
+
+fn resolve_workflow_execution(
+    run_id: String,
+    plan: RunPlan,
+    step: u32,
+    task_id: &str,
+    start: bool,
+) -> ResolveExecution {
+    let Some(node) = plan.nodes.get(step as usize) else {
+        return ResolveExecution::Invalid(format!("workflow step {step} is not in the run plan"));
+    };
+    if node.step != step || node.task_id != task_id || node.node_id != format!("{run_id}:{step}") {
+        return ResolveExecution::Invalid(
+            "a workflow task does not match its run plan".to_string(),
+        );
+    }
+    ResolveExecution::Ready(TaskExecution::Workflow {
+        run_id,
+        plan,
+        step,
+        start,
+    })
+}
+
+async fn load_predecessor_output(
+    history_store: &NatsHistoryStore,
+    results_store: &dyn ResultsStore,
+    execution: &TaskExecution,
+) -> Result<PredecessorOutput, WorkerError> {
+    let step = execution.step();
+    if !execution.is_workflow_step() || step == 0 {
+        return Ok(PredecessorOutput::Invalid(
+            "the task is not a workflow continuation",
+        ));
+    }
+    let key = ResultKey::for_step(execution.run_id(), step - 1);
+    let Some(receipt) = history_store.get(&key).await? else {
+        return Ok(PredecessorOutput::Pending(
+            "the predecessor receipt is missing",
+        ));
+    };
+    if receipt.status != ResultStatus::Completed {
+        return Ok(PredecessorOutput::Invalid(
+            "the predecessor did not complete successfully",
+        ));
+    }
+    let Some(result) = results_store.get(&key).await? else {
+        return Ok(PredecessorOutput::Pending(
+            "the predecessor result is missing",
+        ));
+    };
+    match result.outcome {
+        TaskOutcome::Completed { output } => Ok(PredecessorOutput::Ready(output)),
+        TaskOutcome::Failed { .. } => Ok(PredecessorOutput::Invalid(
+            "the predecessor did not complete successfully",
+        )),
+    }
 }
 
 async fn execute_task(
@@ -496,7 +713,8 @@ async fn execute_task(
     task: crate::task::ErasedTask,
     message: jetstream::Message,
 ) -> Result<(), WorkerError> {
-    let mut headers = match StepHeaders::read(message.headers.as_ref()) {
+    // Resolve the message into a standalone task or a validated workflow execution.
+    let headers = match IncomingTaskHeaders::read(message.headers.as_ref()) {
         Ok(headers) => headers,
         Err(error) => {
             engine.error(format!("dropping message {}: {error}", message.subject));
@@ -507,33 +725,9 @@ async fn execute_task(
             return Ok(());
         }
     };
-    if headers.workflow_start {
-        let invalid = if headers.workflow_id.is_none() {
-            Some("a workflow start has no workflow id".to_string())
-        } else if headers.step != 0 {
-            Some("a workflow start must use step 0".to_string())
-        } else if !headers.next.is_empty() {
-            Some("a workflow start cannot contain a client-defined task plan".to_string())
-        } else if headers.node.as_ref().map(|node| node.task_id.as_str()) != Some(task.id.as_str())
-        {
-            Some(format!(
-                "workflow start metadata does not match task \"{}\"",
-                task.id
-            ))
-        } else {
-            None
-        };
-        if let Some(error) = invalid {
-            engine.error(format!("dropping message {}: {error}", message.subject));
-            message
-                .ack_with(AckKind::Term)
-                .await
-                .map_err(WorkerError::nats)?;
-            return Ok(());
-        }
-
-        let workflow_id = headers.workflow_id.as_ref().expect("validated above");
-        let Some(steps) = engine.workflows.get(workflow_id) else {
+    let execution = match resolve_execution(&engine, &task.id, headers).await? {
+        ResolveExecution::Ready(execution) => execution,
+        ResolveExecution::WorkflowUnavailable(workflow_id) => {
             engine.warn(format!(
                 "worker cannot expand workflow \"{workflow_id}\" for task \"{}\"; requeuing",
                 task.id
@@ -543,61 +737,70 @@ async fn execute_task(
                 .await
                 .map_err(WorkerError::nats)?;
             return Ok(());
-        };
-        let Some(first) = steps.first() else {
-            return Err(WorkerError::Registration(format!(
-                "workflow \"{workflow_id}\" has no tasks"
-            )));
-        };
-        if first.task_id != task.id {
-            engine.error(format!(
-                "dropping workflow \"{workflow_id}\" start: task \"{}\" is not its first task",
-                task.id
+        }
+        ResolveExecution::PlanUnavailable(run_id) => {
+            engine.warn(format!(
+                "worker cannot find the run plan for \"{run_id}\"; requeuing"
             ));
+            message
+                .ack_with(AckKind::Nak(Some(Duration::from_secs(1))))
+                .await
+                .map_err(WorkerError::nats)?;
+            return Ok(());
+        }
+        ResolveExecution::Invalid(error) => {
+            engine.error(format!("dropping message {}: {error}", message.subject));
             message
                 .ack_with(AckKind::Term)
                 .await
                 .map_err(WorkerError::nats)?;
             return Ok(());
         }
-        let nodes = steps
-            .iter()
-            .enumerate()
-            .map(|(step, item)| RunTaskNode {
-                node_id: format!("{}:{step}", headers.run_id),
-                step: step as u32,
-                task_id: item.task_id.clone(),
-                parent_workflow_id: item.workflow_path.last().cloned(),
-                workflow_path: item.workflow_path.clone(),
-                parent_node_id: (step > 0).then(|| format!("{}:{}", headers.run_id, step - 1)),
-            })
-            .collect::<Vec<_>>();
-        headers.node = nodes.first().cloned();
-        headers.next = nodes.into_iter().skip(1).collect();
-    }
+    };
     let attempt = message.info().map_err(WorkerError::nats)?.delivered as u32;
     let prefix = format!(
         "[{} {}#{} attempt {}]",
-        task.id, headers.run_id, headers.step, attempt
+        task.id,
+        execution.run_id(),
+        execution.step(),
+        attempt
     );
-    let body: TaskMessage =
-        serde_json::from_slice(&message.payload).map_err(WorkerError::protocol)?;
+
+    // Standalone tasks and workflow starts use payload input.
+    // Workflow continuations load input from the predecessor result below.
+    let initial_input = if execution.is_workflow_step() {
+        // Input will be loaded from results store, predecessor output.
+        None
+    } else {
+        // Task input from message
+        let envelope: TaskInputEnvelope =
+            serde_json::from_slice(&message.payload).map_err(WorkerError::protocol)?;
+        Some(envelope.input)
+    };
+
+    // Keep the NATS lease alive during store reads and task execution.
     let heartbeat = MessageHeartbeat::start(
         message.clone(),
         Duration::from_millis(engine.config.ack_wait_ms / 3),
     );
-    if headers.workflow_start
-        && let Some(workflow_id) = &headers.workflow_id
-    {
+
+    // Record the workflow start before result recovery or task execution.
+    if execution.is_workflow_start() {
+        let workflow_id = execution
+            .workflow_id()
+            .ok_or_else(|| WorkerError::protocol("workflow start has no workflow ID"))?;
+        let workflow_input = initial_input
+            .clone()
+            .ok_or_else(|| WorkerError::protocol("workflow start has no input"))?;
         append_event(
             &engine,
             json!({
-                "eventId": format!("{}:{workflow_id}:workflow_started", headers.run_id),
+                "eventId": format!("{}:{workflow_id}:workflow_started", execution.run_id()),
                 "type": "workflow_started",
-                "runId": headers.run_id,
+                "runId": execution.run_id(),
                 "workflowId": workflow_id,
                 "workflowPath": [workflow_id],
-                "input": body.input.clone(),
+                "input": workflow_input,
                 "at": now()
             }),
         )
@@ -605,44 +808,85 @@ async fn execute_task(
         if attempt == 1 {
             engine.info(format!(
                 "[workflow {workflow_id} {}] started",
-                headers.run_id
+                execution.run_id()
             ));
         }
     }
-    let result_key = ResultKey::for_step(headers.run_id.clone(), headers.step);
-    if let Some(existing) = find_committed_result(&engine, &result_key).await? {
+
+    let input = match initial_input {
+        // Input was given in message (standalone task or workflow start)
+        Some(input) => input,
+
+        // Resolve the canonical task input. Requeue a continuation until its predecessor result is available.
+        None => match load_predecessor_output(
+            &engine.history_store,
+            engine.results_store.as_ref(),
+            &execution,
+        )
+        .await?
+        {
+            PredecessorOutput::Ready(output) => output,
+            PredecessorOutput::Pending(reason) => {
+                engine.warn(format!("{prefix} waiting: {reason}"));
+                heartbeat.stop().await;
+                message
+                    .ack_with(AckKind::Nak(Some(Duration::from_secs(1))))
+                    .await
+                    .map_err(WorkerError::nats)?;
+                return Ok(());
+            }
+            PredecessorOutput::Invalid(reason) => {
+                engine.error(format!("dropping message {}: {reason}", message.subject));
+                heartbeat.stop().await;
+                message
+                    .ack_with(AckKind::Term)
+                    .await
+                    .map_err(WorkerError::nats)?;
+                return Ok(());
+            }
+        },
+    };
+
+    // Check if we already have a result.
+    // A durable result wins over a redelivery. Repair its receipt and continue the workflow without task execution.
+    let result_key = ResultKey::for_step(execution.run_id(), execution.step());
+    if let Some(existing) = find_or_repair_committed_result(&engine, &result_key).await? {
         let status = match &existing.outcome {
             TaskOutcome::Completed { .. } => "completed",
             TaskOutcome::Failed { .. } => "failed",
         };
         engine.info(format!("{prefix} already {status}, skipping"));
-        if let TaskOutcome::Completed { output } = existing.outcome {
-            enqueue_next(&engine, &headers, output).await?;
+        if matches!(existing.outcome, TaskOutcome::Completed { .. }) {
+            enqueue_next(&engine, &execution).await?;
         }
         heartbeat.stop().await;
         message.double_ack().await.map_err(WorkerError::nats)?;
         return Ok(());
     }
 
+    // Record the attempt (task start) and build the context before task execution.
     append_task_event(
         &engine,
-        &headers,
+        &execution,
         attempt,
         "task_started",
-        Some(body.input.clone()),
+        Some(input.clone()),
     )
     .await?;
     let task_cancel = engine.stop.child_token();
     let context = TaskContext {
         task_id: task.id.clone(),
-        run_id: headers.run_id.clone(),
-        workflow_id: headers.workflow_id.clone(),
-        step: headers.step,
+        run_id: execution.run_id().to_string(),
+        workflow_id: execution.workflow_id().map(str::to_string),
+        step: execution.step(),
         attempt,
         cancellation: task_cancel.clone(),
     };
-    let result_input = body.input.clone();
-    let work = (task.handler)(body.input, context);
+    let result_input = input.clone();
+
+    // Start task execution.
+    // The erased handler validates input before it calls user task code.
+    let work = (task.handler)(input, context);
     let result = if let Some(timeout_ms) = task.timeout_ms {
         tokio::select! {
             result = work => result,
@@ -657,7 +901,9 @@ async fn execute_task(
 
     match result {
         Ok(output) => {
-            let node = headers.node.clone();
+
+            // Store the full result and receipt before the next workflow step is published.
+            let node = Some(execution.node());
             let result = TaskResult {
                 input: result_input,
                 outcome: TaskOutcome::Completed { output },
@@ -666,28 +912,32 @@ async fn execute_task(
                 node,
             };
             let stored = commit_result(&engine, &result_key, result).await?;
-            if let TaskOutcome::Completed { output } = stored.outcome {
-                enqueue_next(&engine, &headers, output).await?;
+            if matches!(stored.outcome, TaskOutcome::Completed { .. }) {
+                enqueue_next(&engine, &execution).await?;
             }
             heartbeat.stop().await;
             message.double_ack().await.map_err(WorkerError::nats)?;
         }
         Err(error) => {
             if !error.non_retryable && attempt < task.retry.max_attempts {
+
+                // Keep retryable failures out of the result store because a later attempt can succeed.
                 let delay = Duration::from_millis(task.retry.delay_ms(attempt));
                 engine.warn(format!(
                     "{prefix} failed, retrying in {}ms: {error}",
                     delay.as_millis()
                 ));
-                append_task_event(&engine, &headers, attempt, "task_retrying", None).await?;
+                append_task_event(&engine, &execution, attempt, "task_retrying", None).await?;
                 heartbeat.stop().await;
                 message
                     .ack_with(AckKind::Nak(Some(delay)))
                     .await
                     .map_err(WorkerError::nats)?;
             } else {
+
+                // Store the terminal failure and receipt before the workflow stops.
                 engine.error(format!("{prefix} failed: {error}"));
-                let node = headers.node.clone();
+                let node = Some(execution.node());
                 let result = TaskResult {
                     input: result_input,
                     outcome: TaskOutcome::Failed { error: error.info },
@@ -696,18 +946,19 @@ async fn execute_task(
                     node,
                 };
                 let stored = commit_result(&engine, &result_key, result).await?;
-                if let TaskOutcome::Completed { output } = stored.outcome {
-                    enqueue_next(&engine, &headers, output).await?;
+                if matches!(stored.outcome, TaskOutcome::Completed { .. }) {
+                    enqueue_next(&engine, &execution).await?;
                     heartbeat.stop().await;
                     message.double_ack().await.map_err(WorkerError::nats)?;
                 } else {
-                    if let Some(workflow_id) = &headers.workflow_id {
+                    if let Some(workflow_id) = execution.workflow_id() {
+                        let failed_node_id = execution.node().node_id;
                         append_workflow_terminal(
                             &engine,
-                            &headers.run_id,
+                            execution.run_id(),
                             workflow_id,
                             "workflow_failed",
-                            headers.node.as_ref().map(|node| node.node_id.as_str()),
+                            Some(&failed_node_id),
                         )
                         .await?;
                     }
@@ -723,26 +974,22 @@ async fn execute_task(
     Ok(())
 }
 
-async fn find_committed_result(
+async fn find_or_repair_committed_result(
     engine: &Engine,
     key: &ResultKey,
 ) -> Result<Option<TaskResult>, WorkerError> {
     if let Some(receipt) = engine.history_store.get(key).await? {
-        return load_receipt_result(engine, &receipt).await.map(Some);
+        return load_receipt_result(engine, key, &receipt).await.map(Some);
     }
     let Some(result) = engine.results_store.get(key).await? else {
         return Ok(None);
     };
     let receipt = engine
         .history_store
-        .put_if_absent(key, ResultReceipt::new(key.clone(), &result))
+        .put_if_absent(key, ResultReceipt::new(&result))
         .await?;
-    if receipt.result_key == *key {
-        validate_receipt(&receipt, &result)?;
-        Ok(Some(result))
-    } else {
-        load_receipt_result(engine, &receipt).await.map(Some)
-    }
+    validate_receipt(&receipt, &result)?;
+    Ok(Some(result))
 }
 
 async fn commit_result(
@@ -753,23 +1000,20 @@ async fn commit_result(
     let stored = engine.results_store.put_if_absent(key, result).await?;
     let receipt = engine
         .history_store
-        .put_if_absent(key, ResultReceipt::new(key.clone(), &stored))
+        .put_if_absent(key, ResultReceipt::new(&stored))
         .await?;
-    if receipt.result_key == *key {
-        validate_receipt(&receipt, &stored)?;
-        Ok(stored)
-    } else {
-        load_receipt_result(engine, &receipt).await
-    }
+    validate_receipt(&receipt, &stored)?;
+    Ok(stored)
 }
 
 async fn load_receipt_result(
     engine: &Engine,
+    key: &ResultKey,
     receipt: &ResultReceipt,
 ) -> Result<TaskResult, WorkerError> {
     let result = engine
         .results_store
-        .get(&receipt.result_key)
+        .get(key)
         .await?
         .ok_or_else(|| WorkerError::protocol("this receipt has no result"))?;
     validate_receipt(receipt, &result)?;
@@ -829,52 +1073,54 @@ async fn run_heartbeat(message: jetstream::Message, interval: Duration, done: Ca
     }
 }
 
-async fn enqueue_next(
-    engine: &Engine,
-    headers: &StepHeaders,
-    output: Value,
-) -> Result<(), WorkerError> {
-    let Some((next, rest)) = headers.next.split_first() else {
-        if let Some(workflow_id) = &headers.workflow_id {
-            append_workflow_terminal(
-                engine,
-                &headers.run_id,
-                workflow_id,
-                "workflow_completed",
-                None,
-            )
-            .await?;
-        }
+async fn enqueue_next(engine: &Engine, execution: &TaskExecution) -> Result<(), WorkerError> {
+    let TaskExecution::Workflow {
+        run_id, plan, step, ..
+    } = execution
+    else {
         return Ok(());
     };
-    publish_task(
-        engine,
-        &next.task_id,
-        output,
-        StepHeaders {
-            run_id: headers.run_id.clone(),
-            step: next.step,
-            workflow_id: headers.workflow_id.clone(),
-            workflow_start: false,
-            node: Some(next.clone()),
-            next: rest.to_vec(),
-        },
-    )
-    .await
+    let next_step = step + 1;
+    let Some(node) = plan.nodes.get(next_step as usize) else {
+        return append_workflow_terminal(
+            engine,
+            run_id,
+            &plan.workflow_id,
+            "workflow_completed",
+            None,
+        )
+        .await;
+    };
+    let next_execution = TaskExecution::Workflow {
+        run_id: run_id.clone(),
+        plan: plan.clone(),
+        step: next_step,
+        start: false,
+    };
+    publish_task(engine, &node.task_id, &next_execution).await
 }
 
 async fn publish_task(
     engine: &Engine,
     task_id: &str,
-    input: Value,
-    headers: StepHeaders,
+    execution: &TaskExecution,
 ) -> Result<(), WorkerError> {
-    let payload =
-        Bytes::from(serde_json::to_vec(&json!({ "input": input })).map_err(WorkerError::protocol)?);
+    let TaskExecution::Workflow {
+        run_id, plan, step, ..
+    } = execution
+    else {
+        return Err(WorkerError::protocol(
+            "a standalone task cannot be published as a workflow continuation",
+        ));
+    };
     let publish = PublishMessage::build()
-        .payload(payload)
-        .headers(headers.to_headers()?)
-        .message_id(format!("{}:{}", headers.run_id, headers.step));
+        .payload(Bytes::new())
+        .headers(protocol::workflow_step_headers(
+            run_id,
+            &plan.workflow_id,
+            *step,
+        ))
+        .message_id(format!("{}:{}", run_id, step));
     engine
         .context
         .send_publish(protocol::task_subject(task_id), publish)
@@ -905,17 +1151,15 @@ async fn append_event(engine: &Engine, event: Value) -> Result<(), WorkerError> 
 
 async fn append_task_event(
     engine: &Engine,
-    headers: &StepHeaders,
+    execution: &TaskExecution,
     attempt: u32,
     kind: &str,
     input: Option<Value>,
 ) -> Result<(), WorkerError> {
-    let Some(node) = &headers.node else {
-        return Ok(());
-    };
+    let node = execution.node();
     let mut event = json!({
         "eventId": format!("{}:{}:{}", node.node_id, attempt, kind), "type": kind,
-        "runId": headers.run_id, "node": node, "attempt": attempt, "at": now()
+        "runId": execution.run_id(), "node": node, "attempt": attempt, "at": now()
     });
     if let Some(input) = input {
         event["input"] = input;
@@ -956,12 +1200,48 @@ async fn reap(engine: Arc<Engine>, message: jetstream::Message) -> Result<(), Wo
             .await
             .map_err(WorkerError::nats)?;
         if let Ok(stored) = stream.get_raw_message(advisory.stream_seq).await {
-            let headers = StepHeaders::read(Some(&stored.headers))?;
-            let body: TaskMessage =
-                serde_json::from_slice(&stored.payload).map_err(WorkerError::protocol)?;
-            let key = ResultKey::for_step(headers.run_id.clone(), headers.step);
+            let task_id = stored
+                .subject
+                .strip_prefix("tresle.task.")
+                .ok_or_else(|| WorkerError::protocol("a stored task has an invalid subject"))?;
+            let headers = IncomingTaskHeaders::read(Some(&stored.headers))?;
+            let execution = match resolve_execution(&engine, task_id, headers).await? {
+                ResolveExecution::Ready(execution) => execution,
+                ResolveExecution::WorkflowUnavailable(workflow_id) => {
+                    return Err(WorkerError::protocol(format!(
+                        "worker cannot expand workflow \"{workflow_id}\""
+                    )));
+                }
+                ResolveExecution::PlanUnavailable(run_id) => {
+                    return Err(WorkerError::protocol(format!(
+                        "worker cannot find the run plan for \"{run_id}\""
+                    )));
+                }
+                ResolveExecution::Invalid(error) => {
+                    return Err(WorkerError::protocol(error));
+                }
+            };
+            let input = if execution.is_workflow_step() {
+                match load_predecessor_output(
+                    &engine.history_store,
+                    engine.results_store.as_ref(),
+                    &execution,
+                )
+                .await?
+                {
+                    PredecessorOutput::Ready(output) => output,
+                    PredecessorOutput::Pending(reason) | PredecessorOutput::Invalid(reason) => {
+                        return Err(WorkerError::protocol(reason));
+                    }
+                }
+            } else {
+                let envelope: TaskInputEnvelope =
+                    serde_json::from_slice(&stored.payload).map_err(WorkerError::protocol)?;
+                envelope.input
+            };
+            let key = ResultKey::for_step(execution.run_id(), execution.step());
             let result = TaskResult {
-                input: body.input,
+                input,
                 outcome: TaskOutcome::Failed {
                     error: ErrorInfo {
                         name: "MaxDeliveriesExceeded".into(),
@@ -970,21 +1250,22 @@ async fn reap(engine: Arc<Engine>, message: jetstream::Message) -> Result<(), Wo
                 },
                 attempt: advisory.deliveries,
                 at: now(),
-                node: headers.node.clone(),
+                node: Some(execution.node()),
             };
             let stored_result = commit_result(&engine, &key, result).await?;
             match stored_result.outcome {
-                TaskOutcome::Completed { output } => {
-                    enqueue_next(&engine, &headers, output).await?;
+                TaskOutcome::Completed { .. } => {
+                    enqueue_next(&engine, &execution).await?;
                 }
                 TaskOutcome::Failed { .. } => {
-                    if let Some(workflow_id) = &headers.workflow_id {
+                    if let Some(workflow_id) = execution.workflow_id() {
+                        let failed_node_id = execution.node().node_id;
                         append_workflow_terminal(
                             &engine,
-                            &headers.run_id,
+                            execution.run_id(),
                             workflow_id,
                             "workflow_failed",
-                            headers.node.as_ref().map(|node| node.node_id.as_str()),
+                            Some(&failed_node_id),
                         )
                         .await?;
                     }

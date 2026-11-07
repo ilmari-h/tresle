@@ -34,7 +34,11 @@ export async function getRun(js: JetStream, runId: string): Promise<RunDetail | 
   const resolved: RunMessage[] = await Promise.all(
     messages.map(async (message) => {
       if ("type" in message.value) return { runId: message.runId, value: message.value };
-      const result = await readResult(js.manager, message.value.resultKey);
+      if (!message.executionId) throw new Error("this receipt has no execution ID");
+      const result = await readResult(js.manager, {
+        runId: message.runId,
+        executionId: message.executionId,
+      });
       if (!result) throw new Error("this receipt has no result");
       return { runId: message.runId, value: result };
     }),
