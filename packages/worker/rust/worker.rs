@@ -53,6 +53,7 @@ fn tracing_sink() -> LogSink {
 pub struct Worker {
     config: WorkerConfig,
     registrations: Vec<Registration>,
+    results_store: Option<Arc<dyn ResultsStore>>,
     log: LogSink,
 }
 
@@ -61,19 +62,27 @@ impl Worker {
         Self {
             config,
             registrations,
+            results_store: None,
             log: tracing_sink(),
         }
+    }
+
+    pub fn with_result_store(mut self, results_store: Arc<dyn ResultsStore>) -> Self {
+        self.results_store = Some(results_store);
+        self
     }
 
     #[cfg(feature = "napi")]
     pub(crate) fn from_parts(
         config: WorkerConfig,
         registrations: Vec<Registration>,
+        results_store: Option<Arc<dyn ResultsStore>>,
         log: LogSink,
     ) -> Self {
         Self {
             config,
             registrations,
+            results_store,
             log,
         }
     }
@@ -100,13 +109,21 @@ impl Worker {
         // Connect to NATS and create or check the streams.
         let client = connect(&self.config).await?;
         let context = jetstream::new(client.clone());
-        if let Err(error) = ensure_streams(&context, self.config.stream_mode()).await {
+        if let Err(error) = ensure_streams(
+            &context,
+            self.config.stream_mode(),
+            self.results_store.is_none(),
+        )
+        .await
+        {
             let _ = client.drain().await;
             return Err(error);
         }
 
         // Build the shared state that every pull loop uses.
-        let results_store = Arc::new(NatsResultsStore::new(context.clone()));
+        let results_store = self
+            .results_store
+            .unwrap_or_else(|| Arc::new(NatsResultsStore::new(context.clone())));
         let history_store = NatsHistoryStore::new(context.clone());
         let run_plan_store = NatsRunPlanStore::new(context.clone());
         let engine = Arc::new(Engine {
@@ -309,6 +326,7 @@ pub(crate) async fn connect(config: &WorkerConfig) -> Result<async_nats::Client,
 pub(crate) async fn ensure_streams(
     context: &jetstream::Context,
     mode: StreamMode,
+    include_results: bool,
 ) -> Result<(), WorkerError> {
     let configs = [
         StreamConfig {
@@ -358,6 +376,9 @@ pub(crate) async fn ensure_streams(
         },
     ];
     for config in configs {
+        if !include_results && config.name == RESULTS_STREAM {
+            continue;
+        }
         let stream = match context.get_stream(&config.name).await {
             Ok(stream) => stream,
             Err(_error) if matches!(mode, StreamMode::Create) => context

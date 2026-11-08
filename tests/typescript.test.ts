@@ -23,7 +23,14 @@ import {
   type HistoryKey,
   type HistoryRecord,
 } from "@tresle/tasks/internal";
-import { Worker, type Registrable, type RunningWorker } from "@tresle/worker";
+import {
+  Worker,
+  type Registrable,
+  type ResultKey,
+  type ResultStore,
+  type RunningWorker,
+  type TaskResult,
+} from "@tresle/worker";
 import { z } from "zod";
 
 const servers = process.env.NATS_URL ?? "nats://localhost:4222";
@@ -239,6 +246,47 @@ describe("tasks", () => {
 });
 
 describe("worker", () => {
+  test("a custom result store crosses the native bridge", async () => {
+    const values = new Map<string, TaskResult>();
+    const reads: ResultKey[] = [];
+    const writes: ResultKey[] = [];
+    const keyOf = (key: ResultKey) => `${key.runId}:${key.executionId}`;
+    const resultStore: ResultStore = {
+      async get(key) {
+        reads.push(key);
+        return values.get(keyOf(key));
+      },
+      async putIfAbsent(key, result) {
+        writes.push(key);
+        const id = keyOf(key);
+        const existing = values.get(id);
+        if (existing) return existing;
+        values.set(id, result);
+        return result;
+      },
+    };
+    const custom = task({
+      id: `custom-store-${uid()}`,
+      input: z.object({ value: z.number() }),
+      run: ({ value }) => ({ value: value * 2 }),
+    });
+    const worker = await new Worker({ servers, resultStore }, [{ task: custom }]).start();
+    running.push(worker);
+
+    const { runId } = await client.trigger(custom, { value: 6 });
+    const deadline = Date.now() + 10_000;
+    while (!values.has(`${runId}:0`) && Date.now() < deadline) await Bun.sleep(25);
+
+    expect(reads).toContainEqual({ runId, executionId: "0" });
+    expect(writes).toContainEqual({ runId, executionId: "0" });
+    expect(values.get(`${runId}:0`)).toMatchObject({
+      status: "completed",
+      input: { value: 6 },
+      output: { value: 12 },
+      attempt: 1,
+    });
+  });
+
   test("an invalid limit throws", () => {
     const t = task({ id: `bad-limit-${uid()}`, input: z.object({}), run: () => {} });
     expect(() => new Worker({}, [{ task: t, concurrency: 0 }])).toThrow(/concurrency/);

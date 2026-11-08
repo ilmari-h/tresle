@@ -30,7 +30,7 @@ impl Client {
         config.validate().map_err(WorkerError::Config)?;
         let connection = connect(&config).await?;
         let jetstream = jetstream::new(connection.clone());
-        ensure_streams(&jetstream, config.stream_mode()).await?;
+        ensure_streams(&jetstream, config.stream_mode(), true).await?;
         let results_store = Arc::new(NatsResultsStore::new(jetstream.clone()));
         Ok(Self {
             connection,

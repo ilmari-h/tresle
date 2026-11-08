@@ -1,10 +1,30 @@
 mod common;
 
 use async_nats::jetstream::{self, stream};
+use async_trait::async_trait;
 use common::{World, config, serial};
 use serde_json::Value;
-use std::{future::Future, time::Duration};
-use tresle_worker::{Client, StreamMode, protocol};
+use std::{future::Future, sync::Arc, time::Duration};
+use tresle_worker::{
+    Client, ResultKey, ResultsStore, ResultsStoreError, StreamMode, TaskResult, Worker, protocol,
+};
+
+struct PassthroughResultsStore;
+
+#[async_trait]
+impl ResultsStore for PassthroughResultsStore {
+    async fn get(&self, _key: &ResultKey) -> Result<Option<TaskResult>, ResultsStoreError> {
+        Ok(None)
+    }
+
+    async fn put_if_absent(
+        &self,
+        _key: &ResultKey,
+        result: TaskResult,
+    ) -> Result<TaskResult, ResultsStoreError> {
+        Ok(result)
+    }
+}
 
 /// Runs `body` with a changed history stream, and restores the stream also when `body` panics.
 async fn with_history_config<Fut>(
@@ -99,6 +119,33 @@ async fn a_missing_stream_is_created_only_in_create_mode() {
             protocol::TASKS_STREAM
         )]
     );
+}
+
+#[tokio::test]
+async fn a_custom_store_worker_does_not_require_the_results_stream() {
+    let _serial = serial().await;
+    let w = World::new().await;
+    let original =
+        w.js.get_stream(protocol::RESULTS_STREAM)
+            .await
+            .unwrap()
+            .cached_info()
+            .config
+            .clone();
+    w.js.delete_stream(protocol::RESULTS_STREAM).await.unwrap();
+    let task = w.task("custom-store", |_: Value, _| async { Ok(()) });
+    let mut worker_config = config();
+    worker_config.stream_mode = Some(StreamMode::Require);
+
+    let result = Worker::new(worker_config, vec![task.registration(1)])
+        .with_result_store(Arc::new(PassthroughResultsStore))
+        .start()
+        .await;
+    if let Ok(running) = &result {
+        running.stop().await.unwrap();
+    }
+    w.js.create_stream(original).await.unwrap();
+    result.expect("start a custom-store worker without TRESLE_RESULTS");
 }
 
 #[tokio::test]

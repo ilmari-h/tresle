@@ -1,4 +1,4 @@
-import type { AnyTask, AnyWorkflow, TaskContext } from "@tresle/tasks";
+import type { AnyTask, AnyWorkflow, ResultKey, TaskContext, TaskResult } from "@tresle/tasks";
 import { isNonRetryable, validateInput } from "@tresle/tasks/internal";
 import { createRequire } from "node:module";
 import { consoleLogger, prefixed, type Logger } from "./logger.ts";
@@ -48,6 +48,14 @@ export interface WorkerConfig {
   logger?: Logger;
   /** Delay between pulls after a pull fails. Default exponential, 500ms to 30s. */
   pullBackoff?: PullBackoff;
+  /** Stores complete task results. Default: NATS JetStream. */
+  resultStore?: ResultStore;
+}
+
+export interface ResultStore {
+  get(key: ResultKey): Promise<TaskResult | undefined>;
+  /** Stores only when the key is empty, then returns the result that owns the key. */
+  putIfAbsent(key: ResultKey, result: TaskResult): Promise<TaskResult>;
 }
 
 export interface RunningWorker {
@@ -76,6 +84,14 @@ interface BridgeResult {
   error?: { name: string; message: string; nonRetryable: boolean };
 }
 
+type ResultStoreRequest =
+  | { operation: "get"; key: ResultKey }
+  | { operation: "putIfAbsent"; key: ResultKey; result: TaskResult };
+
+type ResultStoreResponse =
+  | { ok: true; value: TaskResult | null }
+  | { ok: false; error: { kind: "backend" | "serialization"; message: string } };
+
 interface NativeRunningWorker {
   stop(): Promise<void>;
 }
@@ -87,6 +103,7 @@ interface NativeModule {
     dispatch: (payload: Buffer) => Promise<Buffer>,
     cancel: (invocationId: Buffer) => void,
     log: (record: Buffer) => void,
+    resultStore?: (payload: Buffer) => Promise<Buffer>,
   ): Promise<NativeRunningWorker>;
 }
 
@@ -121,7 +138,7 @@ export class Worker {
     if (this.registrations.length === 0) {
       throw new Error("provide at least one task or workflow");
     }
-    const { logger = consoleLogger, ...config } = this.config;
+    const { logger = consoleLogger, resultStore, ...config } = this.config;
     validateConfig(config);
     const tasks = new Map<string, AnyTask>();
     const nativeTasks: unknown[] = [];
@@ -199,15 +216,60 @@ export class Worker {
       };
       logger[record.level](record.message);
     };
+    const nativeResultStore = resultStore
+      ? (payload: Buffer) => dispatchResultStore(resultStore, payload)
+      : undefined;
     const running = await loadNative().startWorker(
       Buffer.from(JSON.stringify(normalizeConfig(config))),
       Buffer.from(JSON.stringify({ tasks: nativeTasks, workflows: nativeWorkflows })),
       dispatch,
       cancel,
       nativeLog,
+      nativeResultStore,
     );
     return { stop: () => running.stop() };
   }
+}
+
+async function dispatchResultStore(store: ResultStore, payload: Buffer): Promise<Buffer> {
+  let request: ResultStoreRequest;
+  try {
+    request = JSON.parse(payload.toString("utf8")) as ResultStoreRequest;
+  } catch (error) {
+    return encodeStoreError("serialization", error);
+  }
+  try {
+    switch (request.operation) {
+      case "get":
+        return encodeStoreValue((await store.get(request.key)) ?? null);
+      case "putIfAbsent":
+        return encodeStoreValue(await store.putIfAbsent(request.key, request.result));
+      default:
+        return encodeStoreError("serialization", "unknown result store operation");
+    }
+  } catch (error) {
+    return encodeStoreError("backend", error);
+  }
+}
+
+function encodeStoreValue(value: TaskResult | null): Buffer {
+  try {
+    return Buffer.from(JSON.stringify({ ok: true, value } satisfies ResultStoreResponse));
+  } catch (error) {
+    return encodeStoreError("serialization", error);
+  }
+}
+
+function encodeStoreError(kind: "backend" | "serialization", error: unknown): Buffer {
+  return Buffer.from(
+    JSON.stringify({
+      ok: false,
+      error: {
+        kind,
+        message: error instanceof Error ? error.message : String(error),
+      },
+    } satisfies ResultStoreResponse),
+  );
 }
 
 function encodeResult(result: BridgeResult): Buffer {
@@ -227,7 +289,7 @@ function encodeResult(result: BridgeResult): Buffer {
   }
 }
 
-function normalizeConfig(config: Omit<WorkerConfig, "logger">): unknown {
+function normalizeConfig(config: Omit<WorkerConfig, "logger" | "resultStore">): unknown {
   return {
     ...config,
     servers:
@@ -239,7 +301,7 @@ function normalizeConfig(config: Omit<WorkerConfig, "logger">): unknown {
   };
 }
 
-function validateConfig(config: Omit<WorkerConfig, "logger">): void {
+function validateConfig(config: Omit<WorkerConfig, "logger" | "resultStore">): void {
   if (
     config.ackWaitMs !== undefined &&
     (!Number.isInteger(config.ackWaitMs) || config.ackWaitMs < 3)

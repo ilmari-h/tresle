@@ -1,10 +1,12 @@
 use crate::{
-    RunId, RunningWorker, TaskId, Worker, WorkerConfig, WorkflowId,
+    ResultKey, ResultsStore, ResultsStoreError, RunId, RunningWorker, TaskId, TaskResult, Worker,
+    WorkerConfig, WorkflowId,
     error::TaskError,
     model::{Handler, RetryPolicy},
     task::WorkflowStep,
     worker::{self, LogRecord, LogSink},
 };
+use async_trait::async_trait;
 use napi::{
     Status,
     bindgen_prelude::{Buffer, Promise},
@@ -75,6 +77,85 @@ struct BridgeError {
     non_retryable: bool,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase", tag = "operation")]
+enum ResultStoreRequest {
+    Get { key: ResultKey },
+    PutIfAbsent { key: ResultKey, result: TaskResult },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ResultStoreResponse {
+    ok: bool,
+    #[serde(default)]
+    value: Value,
+    error: Option<ResultStoreBridgeError>,
+}
+
+#[derive(Deserialize)]
+struct ResultStoreBridgeError {
+    kind: String,
+    message: String,
+}
+
+struct JsResultsStore {
+    callback: AsyncBufferCallback,
+}
+
+impl JsResultsStore {
+    async fn call<T: for<'de> Deserialize<'de>>(
+        &self,
+        request: ResultStoreRequest,
+    ) -> Result<T, ResultsStoreError> {
+        let payload = serde_json::to_vec(&request)
+            .map(Buffer::from)
+            .map_err(|error| ResultsStoreError::Serialization(error.to_string()))?;
+        let promise = self
+            .callback
+            .call_async_catch(payload)
+            .await
+            .map_err(|error| ResultsStoreError::Backend(error.to_string()))?;
+        let response = promise
+            .await
+            .map_err(|error| ResultsStoreError::Backend(error.to_string()))?;
+        let response: ResultStoreResponse = serde_json::from_slice(&response)
+            .map_err(|error| ResultsStoreError::Serialization(error.to_string()))?;
+        if !response.ok {
+            let error = response.error.unwrap_or(ResultStoreBridgeError {
+                kind: "backend".into(),
+                message: "the result store failed without error details".into(),
+            });
+            return Err(match error.kind.as_str() {
+                "serialization" => ResultsStoreError::Serialization(error.message),
+                _ => ResultsStoreError::Backend(error.message),
+            });
+        }
+        serde_json::from_value(response.value)
+            .map_err(|error| ResultsStoreError::Serialization(error.to_string()))
+    }
+}
+
+#[async_trait]
+impl ResultsStore for JsResultsStore {
+    async fn get(&self, key: &ResultKey) -> Result<Option<TaskResult>, ResultsStoreError> {
+        self.call(ResultStoreRequest::Get { key: key.clone() })
+            .await
+    }
+
+    async fn put_if_absent(
+        &self,
+        key: &ResultKey,
+        result: TaskResult,
+    ) -> Result<TaskResult, ResultsStoreError> {
+        self.call(ResultStoreRequest::PutIfAbsent {
+            key: key.clone(),
+            result,
+        })
+        .await
+    }
+}
+
 #[napi]
 pub struct NativeRunningWorker {
     inner: RunningWorker,
@@ -95,6 +176,7 @@ pub async fn start_worker(
     dispatch: AsyncBufferCallback,
     cancel: BufferCallback,
     log: BufferCallback,
+    result_store: Option<AsyncBufferCallback>,
 ) -> napi::Result<NativeRunningWorker> {
     let config: WorkerConfig = serde_json::from_slice(&config)
         .map_err(|error| napi::Error::from_reason(format!("invalid worker config: {error}")))?;
@@ -119,7 +201,9 @@ pub async fn start_worker(
     for workflow in registrations.workflows {
         native.push(worker::raw_workflow(workflow.id, workflow.steps));
     }
-    let running = Worker::from_parts(config, native, log_sink)
+    let results_store =
+        result_store.map(|callback| Arc::new(JsResultsStore { callback }) as Arc<dyn ResultsStore>);
+    let running = Worker::from_parts(config, native, results_store, log_sink)
         .start()
         .await
         .map_err(to_napi_error)?;
