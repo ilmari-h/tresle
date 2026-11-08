@@ -3,7 +3,7 @@
   <h1><code>tresle</code></h1>
 </div>
 
-Tresle (a deliberate misspelling of *trestle*) is solution for durable workflows and background tasks that you can self-host.
+Tresle (a deliberate misspelling of *trestle*) is a solution for durable workflows and background tasks that you can self-host.
 It is built on top of NATS JetStream.
 
 **Features:**
