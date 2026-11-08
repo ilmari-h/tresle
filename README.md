@@ -205,29 +205,6 @@ Required: the names, the subjects, and the retention. You can tune the other val
 
 The consumers belong to tresle. The worker creates and updates them, and they use the replicas of their stream.
 
-## Examples
-
-This Rust example has two tasks and one workflow. The binary starts a worker, triggers the workflow, and waits for the result:
-
-```sh
-cargo run -p tresle-example-rust
-```
-
-Run the long-running example:
-
-```sh
-docker compose up -d && bun run --cwd examples/typescript/long-running run
-```
-
-The `ideate` workflow searches the web, runs the `scrape-sources` child workflow, ranks the sources, and composes an idea. Then it runs the `render-pipeline` child workflow. The render step takes 40 seconds. The script prints a link to the run in the admin app.
-
-Run the order example in two processes:
-
-```sh
-bun run --cwd examples/typescript/basic worker
-bun run --cwd examples/typescript/basic trigger
-```
-
 ## Develop
 
 1. Start NATS: `docker compose up -d`.
