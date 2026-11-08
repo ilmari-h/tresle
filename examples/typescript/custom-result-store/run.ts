@@ -3,6 +3,8 @@ import { Worker, type ResultKey, type ResultStore, type TaskResult } from "@tres
 import { z } from "zod";
 
 class MemoryResultStore implements ResultStore {
+  // NOTE: this is just for the sake of example.
+  // You should write your results atomically to a database instead.
   readonly results = new Map<string, TaskResult>();
 
   get(key: ResultKey): Promise<TaskResult | undefined> {

@@ -49,6 +49,19 @@ pub trait ResultsStore: Send + Sync {
     async fn get(&self, key: &ResultKey) -> Result<Option<TaskResult>, ResultsStoreError>;
 
     /// Stores the result only if the key is empty. Returns the result that owns the key.
+    ///
+    /// This operation must be atomic across all workers.
+    ///
+    /// If this method returns an error, the worker leaves the task message unacknowledged.
+    /// NATS redelivers it after the acknowledgment wait.
+    ///
+    /// On redelivery, the worker calls [`ResultsStore::get`] before it runs the task. If the
+    /// original write succeeded, `get` returns that result and the worker skips task execution.
+    /// If no result exists, the task can run again before the next `put_if_absent` call.
+    ///
+    /// A store should resolve ambiguous writes when its backend can commit before it returns an
+    /// error. Store errors consume the task delivery budget, and task side effects can occur more
+    /// than one time.
     async fn put_if_absent(
         &self,
         key: &ResultKey,

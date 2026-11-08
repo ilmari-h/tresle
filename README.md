@@ -143,7 +143,7 @@ payload:
   {"input":{"a":1,"b":2}}
 ```
 
-To start a registered workflow, publish to its first task subject. Add the workflow ID and the explicit workflow-start marker. The worker stores the immutable run plan before it executes the first task.
+To start a registered workflow, publish to its first task subject. Put the workflow ID in the workflow-start header.
 
 ```text
 subject: tresle.task.sum
@@ -151,8 +151,7 @@ subject: tresle.task.sum
 headers:
   Nats-Msg-Id: run-123:0
   Tresle-Run-Id: run-123
-  Tresle-Workflow: our-workflow
-  Tresle-Workflow-Start: true
+  Tresle-Workflow-Start: our-workflow
 
 payload:
   {"input":{"a":1,"b":2}}

@@ -304,8 +304,7 @@
     "headers": {
       "Nats-Msg-Id": "run:0",
       "Tresle-Run-Id": "run",
-      "Tresle-Workflow": "outer",
-      "Tresle-Workflow-Start": "true"
+      "Tresle-Workflow-Start": "outer"
     },
     "subject": "tresle.task.add"
   },

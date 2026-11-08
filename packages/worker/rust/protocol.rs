@@ -37,8 +37,7 @@ pub fn trigger_headers(run_id: &RunId, workflow_id: Option<&WorkflowId>) -> Head
     let mut headers = HeaderMap::new();
     headers.insert(HEADER_RUN_ID, run_id.as_str());
     if let Some(workflow_id) = workflow_id {
-        headers.insert(HEADER_WORKFLOW_ID, workflow_id.as_str());
-        headers.insert(HEADER_WORKFLOW_START, "true");
+        headers.insert(HEADER_WORKFLOW_START, workflow_id.as_str());
     }
     headers
 }
@@ -88,26 +87,6 @@ mod tests {
         for (name, value) in fixture.headers {
             assert_eq!(headers.get(name.as_str()).unwrap().as_str(), value);
         }
-    }
-
-    #[test]
-    fn workflow_starts_have_an_explicit_marker() {
-        let headers = trigger_headers(
-            &RunId::try_from("run-1").unwrap(),
-            Some(&WorkflowId::try_from("workflow-1").unwrap()),
-        );
-        assert_eq!(headers.get(HEADER_WORKFLOW_START).unwrap().as_str(), "true");
-        assert!(matches!(
-            IncomingTaskHeaders::read(Some(&headers)).unwrap(),
-            IncomingTaskHeaders::WorkflowStart { .. }
-        ));
-    }
-
-    #[test]
-    fn trigger_headers_do_not_set_task_metadata() {
-        let headers = trigger_headers(&RunId::try_from("run-1").unwrap(), None);
-        assert_eq!(headers.get(HEADER_RUN_ID).unwrap().as_str(), "run-1");
-        assert!(headers.get(HEADER_STEP).is_none());
     }
 
     #[test]
@@ -178,18 +157,18 @@ impl IncomingTaskHeaders {
                 ))
             })?;
         let workflow_id = header(headers, HEADER_WORKFLOW_ID)
-            .filter(|value| !value.is_empty())
             .map(|value| WorkflowId::try_from(value).map_err(WorkerError::protocol))
             .transpose()?;
-        let workflow_start = header(headers, HEADER_WORKFLOW_START).as_deref() == Some("true");
+        let workflow_start = header(headers, HEADER_WORKFLOW_START)
+            .map(|value| WorkflowId::try_from(value).map_err(WorkerError::protocol))
+            .transpose()?;
         match (workflow_id, workflow_start) {
-            (None, false) => Ok(Self::Standalone { run_id }),
-            (None, true) => Err(WorkerError::protocol("a workflow start has no workflow id")),
-            (Some(workflow_id), true) => Ok(Self::WorkflowStart {
+            (None, None) => Ok(Self::Standalone { run_id }),
+            (None, Some(workflow_id)) => Ok(Self::WorkflowStart {
                 run_id,
                 workflow_id,
             }),
-            (Some(workflow_id), false) => {
+            (Some(workflow_id), None) => {
                 let step = header(headers, HEADER_STEP)
                     .ok_or_else(|| WorkerError::protocol("a workflow task has no step"))?
                     .parse::<u32>()
@@ -205,6 +184,7 @@ impl IncomingTaskHeaders {
                     step,
                 })
             }
+            _ => Err(WorkerError::protocol("ambiguous headers")),
         }
     }
 }

@@ -190,7 +190,7 @@ export interface StepHeaders {
   runId: string;
   step: number;
   workflowId?: string;
-  workflowStart?: boolean;
+  workflowStart?: string;
 }
 
 export interface RunTaskNode {
@@ -227,7 +227,7 @@ export function makeHeaders(h: StepHeaders): MsgHdrs {
   hdrs.set(Header.RunId, h.runId);
   hdrs.set(Header.Step, String(h.step));
   if (h.workflowId) hdrs.set(Header.WorkflowId, h.workflowId);
-  if (h.workflowStart) hdrs.set(Header.WorkflowStart, "true");
+  if (h.workflowStart) hdrs.set(Header.WorkflowStart, h.workflowStart);
   return hdrs;
 }
 
@@ -236,8 +236,8 @@ export function makeTriggerHeaders(runId: string, workflowId?: string): MsgHdrs 
   const hdrs = natsHeaders();
   hdrs.set(Header.RunId, runId);
   if (workflowId) {
-    hdrs.set(Header.WorkflowId, workflowId);
-    hdrs.set(Header.WorkflowStart, "true");
+    assertValidId("workflow id", workflowId);
+    hdrs.set(Header.WorkflowStart, workflowId);
   }
   return hdrs;
 }
@@ -249,12 +249,21 @@ export function readHeaders(hdrs: MsgHdrs | undefined): StepHeaders {
     throw new Error(`message has no valid ${Header.RunId} or ${Header.Step} header`);
   }
   assertValidRunId(runId);
-  const workflowId = hdrs?.get(Header.WorkflowId) || undefined;
-  const workflowStart = hdrs?.get(Header.WorkflowStart) === "true";
-  if (workflowId && !workflowStart && step === 0) {
+  const workflowId = readWorkflowId(hdrs?.get(Header.WorkflowId));
+  const workflowStart = readWorkflowId(hdrs?.get(Header.WorkflowStart));
+  if (workflowId && workflowStart) {
+    throw new Error("ambiguous headers");
+  }
+  if (workflowId && step === 0) {
     throw new Error("a workflow continuation cannot use step zero");
   }
   return { runId, step, workflowId, workflowStart };
+}
+
+function readWorkflowId(value: string | undefined): string | undefined {
+  if (!value) return undefined;
+  assertValidId("workflow id", value);
+  return value;
 }
 
 const encoder = new TextEncoder();
