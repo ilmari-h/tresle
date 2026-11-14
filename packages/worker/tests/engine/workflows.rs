@@ -29,14 +29,14 @@ async fn a_two_step_workflow_passes_the_output_of_step_0_to_step_1() {
     assert_eq!(
         first["node"],
         json!({ "nodeId": format!("{id}:0"), "step": 0, "taskId": sum.id(),
-                "parentWorkflowId": wf.id(), "workflowPath": [wf.id()] })
+                "taskVersion": 1, "workflowVersion": wf.version(), "parentWorkflowId": wf.id(), "workflowPath": [wf.id()] })
     );
     let second = run.result(1).await;
     assert_eq!(second["output"], 3);
     assert_eq!(
         second["node"],
         json!({ "nodeId": format!("{id}:1"), "step": 1, "taskId": seen.id(),
-                "parentWorkflowId": wf.id(), "workflowPath": [wf.id()],
+                "taskVersion": 1, "workflowVersion": wf.version(), "parentWorkflowId": wf.id(), "workflowPath": [wf.id()],
                 "parentNodeId": format!("{id}:0") })
     );
 
@@ -49,10 +49,14 @@ async fn a_two_step_workflow_passes_the_output_of_step_0_to_step_1() {
         );
     }
 
-    let plan = run.plan().await;
-    assert_eq!(plan["workflowId"], json!(wf.id()));
-    assert_eq!(plan["nodes"][0]["taskId"], json!(sum.id()));
-    assert_eq!(plan["nodes"][1]["taskId"], json!(seen.id()));
+    let definition = w
+        .registered(&wf)
+        .await
+        .expect("the worker registers the workflow");
+    assert_eq!(definition["workflowId"], json!(wf.id()));
+    assert_eq!(definition["version"], json!(wf.version()));
+    assert_eq!(definition["steps"][0]["taskId"], json!(sum.id()));
+    assert_eq!(definition["steps"][1]["taskId"], json!(seen.id()));
 
     let started = run.event(&format!("{}:workflow_started", wf.id())).await;
     assert_eq!(started["input"], json!({ "a": 1, "b": 2 }));
@@ -145,20 +149,20 @@ async fn a_workflow_start_rejects_a_task_that_is_not_the_registered_first_task()
 
     let run = w.run(&w.id("run"));
     w.publish(
-        protocol::task_subject(wrong.id()),
-        protocol::trigger_headers(&run.id, Some(wf.id())),
+        protocol::task_subject(wrong.id(), wrong.version()),
+        protocol::trigger_headers(&run.id, Some((wf.id(), &wf.version()))),
         &json!({ "input": 0 }),
         &format!("{}:0", run.id),
     )
     .await;
 
-    w.assert_idle(wrong.id()).await;
+    w.assert_idle(wrong.id(), wrong.version()).await;
     run.assert_no_result(0, Duration::from_millis(300)).await;
     assert_eq!(calls.get(), 0);
 }
 
 #[tokio::test]
-async fn the_worker_ignores_an_unregistered_client_workflow_plan() {
+async fn the_client_cannot_trigger_a_workflow_definition_that_no_worker_registers() {
     let w = World::new().await;
     let first = w.task("first", ok(|v: i64| v + 1));
     let registered_next = w.task("registered", ok(|v: i64| v + 10));
@@ -174,13 +178,69 @@ async fn the_worker_ignores_an_unregistered_client_workflow_plan() {
     ])
     .await;
 
-    let run = w.trigger(&client_defined, 1).await;
+    let error = w
+        .client
+        .trigger(&client_defined, 1)
+        .await
+        .expect_err("an unregistered definition fails");
+    assert!(error.to_string().contains("is not registered"), "{error}");
+    assert!(w.registered(&client_defined).await.is_none());
+    assert_eq!(calls.get(), 0);
+}
 
-    assert_eq!(run.output::<i64>(1).await, 12);
-    assert_eq!(
-        run.result(1).await["node"]["taskId"],
-        json!(registered_next.id())
-    );
+#[tokio::test]
+async fn a_worker_drops_a_raw_start_for_an_unregistered_workflow_version() {
+    let w = World::new().await;
+    let calls = Counter::default();
+    let first = w.task("first", counted(&calls, |v: i64| v));
+    let wf = w.workflow("wf", &first);
+    w.worker([wf.clone().registration(), first.clone().registration(1)])
+        .await;
+
+    let run = w.run(&w.id("run"));
+    let unknown = "0123456789abcdef".parse().unwrap();
+    w.publish(
+        protocol::task_subject(first.id(), first.version()),
+        protocol::trigger_headers(&run.id, Some((wf.id(), &unknown))),
+        &json!({ "input": 0 }),
+        &format!("{}:0", run.id),
+    )
+    .await;
+
+    w.assert_idle(first.id(), first.version()).await;
+    run.assert_no_result(0, Duration::from_millis(300)).await;
+    assert_eq!(calls.get(), 0);
+}
+
+#[tokio::test]
+async fn a_reused_run_id_does_not_continue_a_different_workflow() {
+    let w = World::new().await;
+    let first = w.task("first", ok(|v: i64| v + 1));
+    let calls = Counter::default();
+    let other_next = w.task("other-next", counted(&calls, |v: i64| v));
+    let wf = w.workflow("wf", &first);
+    let other = w.workflow("other", &first).then(&other_next);
+    w.worker([
+        wf.clone().registration(),
+        other.clone().registration(),
+        first.clone().registration(1),
+        other_next.registration(1),
+    ])
+    .await;
+    let (run, _) = w.trigger_as(&w.id("run"), &wf, 1).await;
+    assert_eq!(run.output::<i64>(0).await, 2);
+
+    // A new message ID simulates a trigger after the duplicate window.
+    w.publish(
+        protocol::task_subject(first.id(), first.version()),
+        protocol::trigger_headers(&run.id, Some((other.id(), &other.version()))),
+        &json!({ "input": 1 }),
+        &format!("{}:0:again", run.id),
+    )
+    .await;
+
+    w.assert_idle(first.id(), first.version()).await;
+    run.assert_no_result(1, Duration::from_millis(300)).await;
     assert_eq!(calls.get(), 0);
 }
 
@@ -197,7 +257,10 @@ async fn a_step_waits_until_a_worker_registers_its_task() {
     run.result(0).await;
     run.assert_no_result(1, Duration::from_millis(500)).await;
     let queued = run
-        .read(protocol::TASKS_STREAM, &protocol::task_subject(second.id()))
+        .read(
+            protocol::TASKS_STREAM,
+            &protocol::task_subject(second.id(), second.version()),
+        )
         .await;
     assert_eq!(queued, Some(Value::Null), "a continuation carries no input");
 
@@ -209,29 +272,16 @@ async fn a_step_waits_until_a_worker_registers_its_task() {
 async fn a_workflow_step_waits_for_its_predecessor_result() {
     let w = World::new().await;
     let calls = Counter::default();
+    let first = w.task("first", ok(|v: i64| v));
     let second = w.task("second", counted(&calls, |value: i64| value));
-    w.worker([second.clone().registration(1)]).await;
+    let wf = w.workflow("wf", &first).then(&second);
+    w.worker([wf.clone().registration(), second.clone().registration(1)])
+        .await;
 
     let run_id = RunId::try_from(w.id("run")).unwrap();
-    let workflow_id = w.id("wf");
-    let plan = json!({
-        "workflowId": workflow_id,
-        "nodes": [
-            { "nodeId": format!("{run_id}:0"), "step": 0, "taskId": w.id("first") },
-            { "nodeId": format!("{run_id}:1"), "step": 1, "taskId": second.id() },
-        ],
-    });
-    w.js.publish(
-        protocol::plan_subject(&run_id),
-        serde_json::to_vec(&plan).unwrap().into(),
-    )
-    .await
-    .unwrap()
-    .await
-    .unwrap();
     w.publish(
-        protocol::task_subject(second.id()),
-        protocol::workflow_step_headers(&run_id, &workflow_id.parse().unwrap(), 1),
+        protocol::task_subject(second.id(), second.version()),
+        protocol::workflow_step_headers(&run_id, wf.id(), &wf.version(), 1),
         &Value::Null,
         &format!("{run_id}:1"),
     )

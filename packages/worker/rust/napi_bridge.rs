@@ -36,6 +36,7 @@ struct NativeRegistrations {
 #[serde(rename_all = "camelCase")]
 struct NativeTask {
     id: TaskId,
+    version: u32,
     #[serde(default)]
     retry: RetryPolicy,
     timeout_ms: Option<u64>,
@@ -192,6 +193,7 @@ pub async fn start_worker(
         let handler = js_handler(dispatch.clone(), cancel.clone());
         native.push(worker::raw_task(
             task.id,
+            task.version,
             task.retry,
             task.timeout_ms,
             handler,

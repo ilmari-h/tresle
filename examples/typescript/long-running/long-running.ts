@@ -16,6 +16,7 @@ async function work(ms: number, signal: AbortSignal): Promise<void> {
 /** Downloads each URL. */
 export const fetchPages = task({
   id: "fetch-pages",
+  version: 1,
   input: topic.extend({ urls: z.array(z.string()) }),
   run: async (input, ctx) => {
     await work(3_000, ctx.signal);
@@ -26,6 +27,7 @@ export const fetchPages = task({
 /** Pulls the main text out of each downloaded page. */
 export const extractText = task({
   id: "extract-text",
+  version: 1,
   input: topic.extend({ pages: z.array(z.object({ url: z.string(), bytes: z.number() })) }),
   run: async (input, ctx) => {
     await work(3_000, ctx.signal);
@@ -46,6 +48,7 @@ export const scrapeSources = workflow({
 /** Builds the scene for the idea. */
 export const prepareScene = task({
   id: "prepare-scene",
+  version: 1,
   input: z.object({ scene: z.string() }),
   run: async (input, ctx) => {
     await work(1_500, ctx.signal);
@@ -56,6 +59,7 @@ export const prepareScene = task({
 /** Renders the scene for `RENDER_SECONDS` and logs progress every 5 seconds. */
 export const renderScene = task({
   id: "render-scene",
+  version: 1,
   input: z.object({ scene: z.string(), frames: z.number() }),
   run: async (input, ctx) => {
     for (let second = 1; second <= RENDER_SECONDS; second++) {
@@ -69,6 +73,7 @@ export const renderScene = task({
 /** Uploads the rendered file and returns its public URL. */
 export const publishRender = task({
   id: "publish-render",
+  version: 1,
   input: z.object({ scene: z.string(), file: z.string() }),
   run: async (input, ctx) => {
     await work(1_000, ctx.signal);
@@ -86,6 +91,7 @@ export const renderPipeline = workflow({
 /** Searches the web for the topic and returns the URLs to scrape. */
 export const searchWeb = task({
   id: "search-web",
+  version: 1,
   input: topic,
   run: async (input, ctx) => {
     await work(2_500, ctx.signal);
@@ -99,6 +105,7 @@ export const searchWeb = task({
 /** Ranks the scraped snippets and keeps the best ones. */
 export const rankSources = task({
   id: "rank-sources",
+  version: 1,
   input: topic.extend({ snippets: z.array(z.string()) }),
   run: async (input, ctx) => {
     await work(2_500, ctx.signal);
@@ -109,6 +116,7 @@ export const rankSources = task({
 /** Turns the findings into one scene idea for the render pipeline. */
 export const composeIdea = task({
   id: "compose-idea",
+  version: 1,
   input: topic.extend({ findings: z.array(z.string()) }),
   run: async (input, ctx) => {
     await work(2_500, ctx.signal);

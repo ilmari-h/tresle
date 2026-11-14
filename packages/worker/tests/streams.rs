@@ -2,7 +2,7 @@ mod common;
 
 use async_nats::jetstream::{self, stream};
 use async_trait::async_trait;
-use common::{World, config, serial};
+use common::{World, config, connection, serial};
 use serde_json::Value;
 use std::{future::Future, sync::Arc, time::Duration};
 use tresle_worker::{
@@ -52,9 +52,9 @@ async fn with_history_config<Fut>(
 }
 
 async fn connect(mode: StreamMode) -> Result<Client, String> {
-    let config = tresle_worker::WorkerConfig {
+    let config = tresle_worker::ConnectionConfig {
         stream_mode: Some(mode),
-        ..config()
+        ..connection()
     };
     Client::connect(config)
         .await
@@ -135,7 +135,7 @@ async fn a_custom_store_worker_does_not_require_the_results_stream() {
     w.js.delete_stream(protocol::RESULTS_STREAM).await.unwrap();
     let task = w.task("custom-store", |_: Value, _| async { Ok(()) });
     let mut worker_config = config();
-    worker_config.stream_mode = Some(StreamMode::Require);
+    worker_config.connection.stream_mode = Some(StreamMode::Require);
 
     let result = Worker::new(worker_config, vec![task.registration(1)])
         .with_result_store(Arc::new(PassthroughResultsStore))

@@ -94,10 +94,25 @@ id_type!(RunId, "run ID");
 id_type!(ExecutionId, "execution ID");
 id_type!(TaskId, "task ID");
 id_type!(WorkflowId, "workflow ID");
+id_type!(WorkflowVersion, "workflow version");
 
 impl RunId {
     pub fn generate() -> Self {
         Self(nanoid::nanoid!())
+    }
+}
+
+impl WorkflowVersion {
+    pub const LEN: usize = 16;
+
+    /// The first [`Self::LEN`] hex characters of the SHA-256 of `canonical`.
+    pub(crate) fn fingerprint(canonical: &[u8]) -> Self {
+        use sha2::{Digest, Sha256};
+        let hex: String = Sha256::digest(canonical)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        Self(hex[..Self::LEN].to_owned())
     }
 }
 

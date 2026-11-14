@@ -1,6 +1,6 @@
 mod common;
 
-use common::{World, config, serial};
+use common::{World, connection, serial};
 use futures_util::{StreamExt, future::join_all};
 use serde_json::{Value, json};
 use std::{
@@ -198,7 +198,7 @@ impl Stress {
             .worker_with(
                 |config| {
                     config.ack_wait_ms = ACK_WAIT_MS;
-                    config.name = Some(name.into());
+                    config.connection.name = Some(name.into());
                 },
                 registrations(&tasks),
             )
@@ -262,7 +262,7 @@ async fn run_stress(composition: Composition) {
 
     let mut clients = Vec::new();
     for _ in 0..CLIENTS {
-        clients.push(Client::connect(config()).await.unwrap());
+        clients.push(Client::connect(connection()).await.unwrap());
     }
     let wf = Tasks::new(&s.w, "client", &s.stats, composition).wf;
     let runs: Vec<(RunId, Value)> = (0..RUNS)
@@ -395,7 +395,7 @@ async fn run_stress(composition: Composition) {
     );
 
     for name in ["add", "double", "finish"] {
-        let consumer = protocol::task_consumer(&s.w.id(name).parse().unwrap());
+        let consumer = protocol::task_consumer(&s.w.id(name).parse().unwrap(), 1);
         assert_eq!(
             s.w.pending(protocol::TASKS_STREAM, &consumer).await,
             0,

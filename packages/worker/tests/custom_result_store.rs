@@ -161,7 +161,7 @@ async fn an_existing_custom_store_result_wins_without_running_the_task() {
 
     let running = start(store, [task.clone().registration(1)]).await;
     assert_eq!(run.receipt(0).await["status"], "completed");
-    w.assert_idle(task.id()).await;
+    w.assert_idle(task.id(), task.version()).await;
     assert_eq!(calls.get(), 0);
 
     running.stop().await.unwrap();

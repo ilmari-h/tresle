@@ -1,5 +1,5 @@
 use crate::{
-    IdError, TaskId, WorkflowId,
+    IdError, TaskId, WorkflowId, WorkflowVersion,
     error::TaskError,
     model::{Handler, RetryPolicy, TaskContext},
 };
@@ -16,6 +16,7 @@ pub struct Task<I, O> {
 #[derive(Clone)]
 pub struct ErasedTask {
     pub id: TaskId,
+    pub version: u32,
     pub retry: RetryPolicy,
     pub timeout_ms: Option<u64>,
     pub handler: Handler,
@@ -28,7 +29,12 @@ where
 {
     /// Creates a task definition.
     /// Allows passing in any process-local dependencies in `dependencies`.
-    pub fn new<D, F, Fut>(id: impl AsRef<str>, dependencies: D, handler: F) -> Result<Self, IdError>
+    pub fn new<D, F, Fut>(
+        id: impl AsRef<str>,
+        version: u32,
+        dependencies: D,
+        handler: F,
+    ) -> Result<Self, IdError>
     where
         D: Clone + Send + Sync + 'static,
         F: Fn(D, I, TaskContext) -> Fut + Send + Sync + 'static,
@@ -60,6 +66,7 @@ where
         Ok(Self {
             erased: ErasedTask {
                 id,
+                version,
                 retry: RetryPolicy::default(),
                 timeout_ms: None,
                 handler,
@@ -81,6 +88,7 @@ where
     pub fn reference(&self) -> TaskRef<I, O> {
         TaskRef {
             id: self.erased.id.clone(),
+            version: self.erased.version,
             marker: PhantomData,
         }
     }
@@ -97,31 +105,41 @@ where
     pub fn id(&self) -> &TaskId {
         &self.erased.id
     }
+
+    pub fn version(&self) -> u32 {
+        self.erased.version
+    }
 }
 
 #[derive(Clone)]
 pub struct TaskRef<I, O> {
     pub(crate) id: TaskId,
+    pub(crate) version: u32,
     marker: PhantomData<fn(I) -> O>,
 }
 
 impl<I, O> TaskRef<I, O> {
-    pub fn new(id: impl AsRef<str>) -> Result<Self, IdError> {
+    pub fn new(id: impl AsRef<str>, version: u32) -> Result<Self, IdError> {
         Ok(Self {
             id: TaskId::try_from(id.as_ref())?,
+            version,
             marker: PhantomData,
         })
     }
     pub fn id(&self) -> &TaskId {
         &self.id
     }
+    pub fn version(&self) -> u32 {
+        self.version
+    }
 }
 
 #[doc(hidden)]
-#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkflowStep {
     pub task_id: TaskId,
+    pub task_version: u32,
     pub workflow_path: Vec<WorkflowId>,
 }
 
@@ -142,6 +160,7 @@ impl<I, O> Composable<I, O> for TaskRef<I, O> {
     fn workflow_steps(&self) -> Vec<WorkflowStep> {
         vec![WorkflowStep {
             task_id: self.id.clone(),
+            task_version: self.version,
             workflow_path: vec![],
         }]
     }
@@ -151,6 +170,7 @@ impl<I, O> Composable<I, O> for &Task<I, O> {
     fn workflow_steps(&self) -> Vec<WorkflowStep> {
         vec![WorkflowStep {
             task_id: self.erased.id.clone(),
+            task_version: self.erased.version,
             workflow_path: vec![],
         }]
     }
@@ -192,6 +212,11 @@ impl<I, O> Workflow<I, O> {
         &self.id
     }
 
+    /// Changes when the order of the steps or the version of a step changes.
+    pub fn version(&self) -> WorkflowVersion {
+        workflow_version(&self.steps)
+    }
+
     pub fn registration(self) -> Registration {
         Registration {
             item: RegistrationItem::Workflow {
@@ -202,12 +227,19 @@ impl<I, O> Workflow<I, O> {
     }
 }
 
+// The canonical form is the compact JSON of the steps. `@tresle/tasks` hashes the same bytes.
+pub(crate) fn workflow_version(steps: &[WorkflowStep]) -> WorkflowVersion {
+    let canonical = serde_json::to_vec(steps).expect("workflow steps serialize to JSON");
+    WorkflowVersion::fingerprint(&canonical)
+}
+
 // Each `workflow_path` lists the workflows from the outermost to the innermost.
 fn nest(id: &WorkflowId, steps: Vec<WorkflowStep>) -> Vec<WorkflowStep> {
     steps
         .into_iter()
         .map(|step| WorkflowStep {
             task_id: step.task_id,
+            task_version: step.task_version,
             workflow_path: std::iter::once(id.clone())
                 .chain(step.workflow_path)
                 .collect(),
@@ -218,35 +250,37 @@ fn nest(id: &WorkflowId, steps: Vec<WorkflowStep>) -> Vec<WorkflowStep> {
 /// A task or a workflow that a client can trigger.
 pub trait Triggerable<I> {
     #[doc(hidden)]
-    fn first_task(&self) -> Option<&TaskId>;
+    fn first_task(&self) -> Option<(&TaskId, u32)>;
     #[doc(hidden)]
-    fn workflow_id(&self) -> Option<&WorkflowId>;
+    fn workflow(&self) -> Option<(&WorkflowId, WorkflowVersion)>;
 }
 
 impl<I, O> Triggerable<I> for Task<I, O> {
-    fn first_task(&self) -> Option<&TaskId> {
-        Some(&self.erased.id)
+    fn first_task(&self) -> Option<(&TaskId, u32)> {
+        Some((&self.erased.id, self.erased.version))
     }
-    fn workflow_id(&self) -> Option<&WorkflowId> {
+    fn workflow(&self) -> Option<(&WorkflowId, WorkflowVersion)> {
         None
     }
 }
 
 impl<I, O> Triggerable<I> for TaskRef<I, O> {
-    fn first_task(&self) -> Option<&TaskId> {
-        Some(&self.id)
+    fn first_task(&self) -> Option<(&TaskId, u32)> {
+        Some((&self.id, self.version))
     }
-    fn workflow_id(&self) -> Option<&WorkflowId> {
+    fn workflow(&self) -> Option<(&WorkflowId, WorkflowVersion)> {
         None
     }
 }
 
 impl<I, O> Triggerable<I> for Workflow<I, O> {
-    fn first_task(&self) -> Option<&TaskId> {
-        self.steps.first().map(|step| &step.task_id)
+    fn first_task(&self) -> Option<(&TaskId, u32)> {
+        self.steps
+            .first()
+            .map(|step| (&step.task_id, step.task_version))
     }
-    fn workflow_id(&self) -> Option<&WorkflowId> {
-        Some(&self.id)
+    fn workflow(&self) -> Option<(&WorkflowId, WorkflowVersion)> {
+        Some((&self.id, self.version()))
     }
 }
 
@@ -270,6 +304,21 @@ pub struct Registration {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_workflow_version_changes_with_the_order_and_the_task_versions() {
+        let a = TaskRef::<i64, i64>::new("a", 1).unwrap();
+        let b = TaskRef::<i64, i64>::new("b", 1).unwrap();
+        let b2 = TaskRef::<i64, i64>::new("b", 2).unwrap();
+        let ab = Workflow::new("wf", a.clone()).unwrap().then(b.clone());
+        let same = Workflow::new("wf", a.clone()).unwrap().then(b.clone());
+        let ba = Workflow::new("wf", b).unwrap().then(a.clone());
+        let ab2 = Workflow::new("wf", a).unwrap().then(b2);
+        assert_eq!(ab.version(), same.version());
+        assert_ne!(ab.version(), ba.version());
+        assert_ne!(ab.version(), ab2.version());
+        assert_eq!(ab.version().as_str().len(), WorkflowVersion::LEN);
+    }
+
     fn paths<I, O>(workflow: &Workflow<I, O>) -> Vec<(String, Vec<String>)> {
         workflow
             .steps
@@ -285,8 +334,8 @@ mod tests {
 
     #[test]
     fn nested_workflows_list_paths_from_the_root() {
-        let a = TaskRef::<i64, i64>::new("a").unwrap();
-        let b = TaskRef::<i64, i64>::new("b").unwrap();
+        let a = TaskRef::<i64, i64>::new("a", 1).unwrap();
+        let b = TaskRef::<i64, i64>::new("b", 1).unwrap();
         let inner = Workflow::new("inner", a.clone()).unwrap().then(b.clone());
         let middle = Workflow::new("middle", inner).unwrap();
         let root = Workflow::new("root", a).unwrap().then(middle).then(b);

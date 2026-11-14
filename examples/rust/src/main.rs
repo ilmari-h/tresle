@@ -2,7 +2,8 @@ use serde::{Deserialize, Serialize};
 use std::{sync::Arc, time::Duration};
 use tokio::sync::Mutex;
 use tresle_worker::{
-    Client, StreamMode, Task, TaskContext, TaskError, Worker, WorkerConfig, Workflow,
+    Client, ConnectionConfig, StreamMode, Task, TaskContext, TaskError, Worker, WorkerConfig,
+    Workflow,
 };
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -89,22 +90,26 @@ async fn save_report(
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let servers =
         vec![std::env::var("NATS_URL").unwrap_or_else(|_| "nats://localhost:4222".into())];
-    let config = WorkerConfig {
+    let connection = ConnectionConfig {
         servers,
         stream_mode: Some(StreamMode::Create),
         ..Default::default()
     };
+    let config = WorkerConfig {
+        connection: connection.clone(),
+        ..Default::default()
+    };
 
-    let fetch = Task::new("rust-example-fetch", (), fetch_sources)?;
-    let report = Task::new("rust-example-report", (), write_report)?;
+    let fetch = Task::new("rust-example-fetch", 1, (), fetch_sources)?;
+    let report = Task::new("rust-example-report", 1, (), write_report)?;
     let database = Arc::new(FakeDatabase::default());
-    let save = Task::new("rust-example-save", database.clone(), save_report)?;
+    let save = Task::new("rust-example-save", 1, database.clone(), save_report)?;
     let workflow = Workflow::new("rust-example-workflow", fetch.reference())?
         .then(report.reference())
         .then(save.reference());
     let workflow_to_trigger = workflow.clone();
     let running = Worker::new(
-        config.clone(),
+        config,
         vec![
             workflow.registration(),
             fetch.registration(4),
@@ -114,7 +119,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )
     .start()
     .await?;
-    let client = Client::connect(config).await?;
+    let client = Client::connect(connection).await?;
 
     let trigger = client
         .trigger(

@@ -8,11 +8,12 @@ import {
 } from "@nats-io/jetstream";
 import { headers as natsHeaders, nanos, type MsgHdrs } from "@nats-io/transport-node";
 import { urlAlphabet } from "nanoid";
+import { createHash } from "node:crypto";
 
 export const TASKS_STREAM = "TRESLE_TASKS";
 export const HISTORY_STREAM = "TRESLE_HISTORY";
 export const RESULTS_STREAM = "TRESLE_RESULTS";
-export const PLANS_STREAM = "TRESLE_PLANS";
+export const WORKFLOWS_STREAM = "TRESLE_WORKFLOWS";
 export const ADVISORIES_STREAM = "TRESLE_ADVISORIES";
 export const REAPER_CONSUMER = "reaper";
 
@@ -21,10 +22,11 @@ export const Header = {
   Step: "Tresle-Step",
   WorkflowId: "Tresle-Workflow",
   WorkflowStart: "Tresle-Workflow-Start",
+  WorkflowVersion: "Tresle-Workflow-Version",
 } as const;
 
 export const subjects = {
-  task: (taskId: string) => `tresle.task.${taskId}`,
+  task: (taskId: string, version: number) => `tresle.task.${taskId}.${version}`,
   history: (runId: string, key: HistoryKey) => {
     assertValidRunId(runId);
     return `tresle.history.${runId}.${key}`;
@@ -34,9 +36,10 @@ export const subjects = {
     assertValidExecutionId(key.executionId);
     return `tresle.result.${key.runId}.${key.executionId}`;
   },
-  plan: (runId: string) => {
-    assertValidRunId(runId);
-    return `tresle.plan.${runId}`;
+  workflow: (workflowId: string, version: string) => {
+    assertValidId("workflow id", workflowId);
+    assertValidId("workflow version", version);
+    return `tresle.workflow.${workflowId}.${version}`;
   },
   event: (runId: string, eventId: string) => {
     assertValidRunId(runId);
@@ -54,7 +57,7 @@ export interface ResultKey {
 }
 
 export const consumerNames = {
-  task: (taskId: string) => `task_${taskId}`,
+  task: (taskId: string, version: number) => `task_${taskId}_v${version}`,
 };
 
 export const msgIds = {
@@ -95,12 +98,10 @@ export const DEFAULT_STREAMS: readonly StreamConfig[] = [
     duplicate_window: nanos(DAY_MS),
   },
   {
-    name: PLANS_STREAM,
-    subjects: ["tresle.plan.>"],
+    name: WORKFLOWS_STREAM,
+    subjects: ["tresle.workflow.>"],
     retention: RetentionPolicy.Limits,
     storage: StorageType.File,
-    max_age: nanos(8 * DAY_MS),
-    duplicate_window: nanos(DAY_MS),
   },
   {
     name: ADVISORIES_STREAM,
@@ -174,6 +175,14 @@ export function assertValidId(kind: string, value: string): void {
   }
 }
 
+export function assertValidVersion(owner: string, version: number): void {
+  if (!Number.isInteger(version) || version < 1 || version > 0xffff_ffff) {
+    throw new Error(
+      `${owner}: version must be an integer from 1 to ${0xffff_ffff}, got ${version}`,
+    );
+  }
+}
+
 export function assertValidRunId(runId: string): void {
   assertValidId("run id", runId);
 }
@@ -191,12 +200,15 @@ export interface StepHeaders {
   step: number;
   workflowId?: string;
   workflowStart?: string;
+  workflowVersion?: string;
 }
 
 export interface RunTaskNode {
   nodeId: string;
   step: number;
   taskId: string;
+  taskVersion: number;
+  workflowVersion?: string;
   parentWorkflowId?: string;
   workflowPath?: string[];
   parentNodeId?: string;
@@ -214,6 +226,7 @@ export type ExecutionEvent =
   | (EventBase & {
       type: "workflow_started";
       workflowId: string;
+      workflowVersion: string;
       workflowPath: string[];
       parentNodeId?: string;
       input: unknown;
@@ -228,16 +241,22 @@ export function makeHeaders(h: StepHeaders): MsgHdrs {
   hdrs.set(Header.Step, String(h.step));
   if (h.workflowId) hdrs.set(Header.WorkflowId, h.workflowId);
   if (h.workflowStart) hdrs.set(Header.WorkflowStart, h.workflowStart);
+  if (h.workflowVersion) hdrs.set(Header.WorkflowVersion, h.workflowVersion);
   return hdrs;
 }
 
-export function makeTriggerHeaders(runId: string, workflowId?: string): MsgHdrs {
+export function makeTriggerHeaders(
+  runId: string,
+  workflow?: { id: string; version: string },
+): MsgHdrs {
   assertValidRunId(runId);
   const hdrs = natsHeaders();
   hdrs.set(Header.RunId, runId);
-  if (workflowId) {
-    assertValidId("workflow id", workflowId);
-    hdrs.set(Header.WorkflowStart, workflowId);
+  if (workflow) {
+    assertValidId("workflow id", workflow.id);
+    assertValidId("workflow version", workflow.version);
+    hdrs.set(Header.WorkflowStart, workflow.id);
+    hdrs.set(Header.WorkflowVersion, workflow.version);
   }
   return hdrs;
 }
@@ -257,7 +276,12 @@ export function readHeaders(hdrs: MsgHdrs | undefined): StepHeaders {
   if (workflowId && step === 0) {
     throw new Error("a workflow continuation cannot use step zero");
   }
-  return { runId, step, workflowId, workflowStart };
+  const workflowVersion = hdrs?.get(Header.WorkflowVersion) || undefined;
+  if (workflowId || workflowStart) {
+    if (!workflowVersion) throw new Error("a workflow task has no version");
+    assertValidId("workflow version", workflowVersion);
+  }
+  return { runId, step, workflowId, workflowStart, workflowVersion };
 }
 
 function readWorkflowId(value: string | undefined): string | undefined {
@@ -298,6 +322,39 @@ export interface ResultReceipt {
   attempt: number;
   at: string;
   node?: RunTaskNode;
+}
+
+export interface WorkflowStep {
+  taskId: string;
+  taskVersion: number;
+  workflowPath: readonly string[];
+}
+
+export interface WorkflowDefinition {
+  workflowId: string;
+  version: string;
+  steps: WorkflowStep[];
+}
+
+export const WORKFLOW_VERSION_LENGTH = 16;
+
+/** The worker hashes the same bytes. Keep the key order of each step. */
+export function workflowVersion(steps: readonly WorkflowStep[]): string {
+  const canonical = JSON.stringify(
+    steps.map(({ taskId, taskVersion, workflowPath }) => ({ taskId, taskVersion, workflowPath })),
+  );
+  return createHash("sha256").update(canonical).digest("hex").slice(0, WORKFLOW_VERSION_LENGTH);
+}
+
+export async function readWorkflowDefinition(
+  jsm: JetStreamManager,
+  workflowId: string,
+  version: string,
+): Promise<WorkflowDefinition | undefined> {
+  const stored = await jsm.streams.getMessage(WORKFLOWS_STREAM, {
+    last_by_subj: subjects.workflow(workflowId, version),
+  });
+  return stored ? stored.json<WorkflowDefinition>() : undefined;
 }
 
 export async function readReceipt(

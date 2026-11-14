@@ -84,19 +84,27 @@ impl PullBackoff {
     }
 }
 
+/// The NATS connection and stream settings. The client and the worker use them.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct WorkerConfig {
+pub struct ConnectionConfig {
     #[serde(default = "default_servers")]
     pub servers: Vec<String>,
     pub name: Option<String>,
     pub auth: Option<AuthConfig>,
     pub tls: Option<TlsConfig>,
+    pub stream_mode: Option<StreamMode>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkerConfig {
+    #[serde(flatten)]
+    pub connection: ConnectionConfig,
     #[serde(default = "default_ack_wait")]
     pub ack_wait_ms: u64,
     #[serde(default)]
     pub pull_backoff: PullBackoff,
-    pub stream_mode: Option<StreamMode>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -106,34 +114,49 @@ pub enum StreamMode {
     Require,
 }
 
-impl Default for WorkerConfig {
+impl Default for ConnectionConfig {
     fn default() -> Self {
         Self {
             servers: default_servers(),
             name: None,
             auth: None,
             tls: None,
+            stream_mode: None,
+        }
+    }
+}
+
+impl Default for WorkerConfig {
+    fn default() -> Self {
+        Self {
+            connection: ConnectionConfig::default(),
             ack_wait_ms: default_ack_wait(),
             pull_backoff: PullBackoff::default(),
-            stream_mode: None,
         }
     }
 }
 
 impl WorkerConfig {
     pub(crate) fn validate(&self) -> Result<(), String> {
-        if self.servers.is_empty() {
-            return Err("servers must have at least one URL".into());
-        }
+        self.connection.validate()?;
         if self.ack_wait_ms < 3 {
             return Err("ackWaitMs must be at least 3".into());
+        }
+        self.pull_backoff.validate()
+    }
+}
+
+impl ConnectionConfig {
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        if self.servers.is_empty() {
+            return Err("servers must have at least one URL".into());
         }
         if let Some(tls) = &self.tls {
             if tls.cert_file.is_some() != tls.key_file.is_some() {
                 return Err("tls.certFile and tls.keyFile must be set together".into());
             }
         }
-        self.pull_backoff.validate()
+        Ok(())
     }
 
     pub(crate) fn stream_mode(&self) -> StreamMode {

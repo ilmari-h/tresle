@@ -43,6 +43,7 @@ type Entry = Record<string, unknown>;
 function makeTask(spec: TaskSpec, suffix: string): AnyTask {
   return task({
     id: `${spec.name}${suffix}`,
+    version: 1,
     input: z.number(),
     retry: spec.retry,
     timeoutMs: spec.timeoutMs,
@@ -77,7 +78,7 @@ function maskTimes(value: unknown): unknown {
 }
 
 /** Mirrors `normalize` in parity.rs. */
-function normalize(msg: Msg, suffix: string): Entry | undefined {
+function normalize(msg: Msg, suffix: string, versions: string[]): Entry | undefined {
   const delivery = msg.reply?.startsWith("$JS.ACK.") ?? false;
   if (!msg.subject.includes(suffix) || delivery) return undefined;
   const body = msg.string();
@@ -104,7 +105,9 @@ function normalize(msg: Msg, suffix: string): Entry | undefined {
   } else {
     return undefined;
   }
-  return JSON.parse(JSON.stringify(entry).replaceAll(suffix, "")) as Entry;
+  let text = JSON.stringify(entry);
+  for (const version of versions) text = text.replaceAll(version, "$WORKFLOW_VERSION");
+  return JSON.parse(text.replaceAll(suffix, "")) as Entry;
 }
 
 const sortKey = (entry: Entry) => (entry.subject as string) ?? `ack ${entry.ack as string}`;
@@ -119,28 +122,33 @@ async function trace(scenario: Scenario, nc: NatsConnection, jsm: JetStreamManag
     parts.set(spec.name, workflow({ id: `${spec.name}${suffix}`, run }));
   }
 
+  // The versions hash the IDs, and the IDs contain the suffix.
+  const versions = [...parts.values()].flatMap((part) =>
+    part.kind === "workflow" ? [part.version] : [],
+  );
   const entries: Entry[] = [];
   const sub = nc.subscribe(">", {
     callback: (_error, msg) => {
-      const entry = normalize(msg, suffix);
+      const entry = normalize(msg, suffix, versions);
       if (entry) entries.push(entry);
     },
   });
   await nc.flush();
 
-  const client = await createClient({ servers });
   const runId = `run${suffix}`;
   const target = parts.get(scenario.target)!;
-  for (let i = 0; i < (scenario.duplicate ? 2 : 1); i++) {
-    await client.trigger(target as any, scenario.input, { runId });
-  }
-
   const registrations: Registrable[] = [];
   for (const part of parts.values()) {
     if (part.kind === "task") registrations.push({ task: part, concurrency: 1 });
     else if (part === target) registrations.push({ workflow: part });
   }
+  // The worker registers the workflow before the client can trigger it.
   const worker = await new Worker({ servers, logger: quiet }, registrations).start();
+
+  const client = await createClient({ servers });
+  for (let i = 0; i < (scenario.duplicate ? 2 : 1); i++) {
+    await client.trigger(target as any, scenario.input, { runId });
+  }
 
   const lastStep = target.kind === "workflow" ? target.steps.length - 1 : 0;
   const deadline = Date.now() + 10_000;

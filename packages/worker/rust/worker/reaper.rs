@@ -1,16 +1,12 @@
 use super::{
-    Engine, PredecessorOutput, ResolveExecution, TaskExecution, TaskInputEnvelope,
-    append_workflow_terminal, commit_result, enqueue_next, load_predecessor_output, now, pull_loop,
-    resolve_execution, upsert_consumer,
+    Engine, PredecessorOutput, ResolveExecution, TaskInputEnvelope, append_workflow_terminal,
+    commit_result, enqueue_next, load_predecessor_output, now, pull_loop, resolve_execution,
+    upsert_consumer,
 };
 use crate::{
-    TaskId,
     error::{ErrorInfo, WorkerError},
-    protocol::{
-        ADVISORIES_STREAM, IncomingTaskHeaders, REAPER_CONSUMER, RunTaskNode, TASKS_STREAM,
-    },
+    protocol::{self, ADVISORIES_STREAM, IncomingTaskHeaders, REAPER_CONSUMER, TASKS_STREAM},
     result_store::{ResultKey, TaskOutcome, TaskResult},
-    run_plan::RunPlan,
 };
 use async_nats::jetstream::{self, AckKind};
 use serde::Deserialize;
@@ -66,47 +62,12 @@ impl Reaper {
 
             // Load the task message. Skip it when an earlier reap already deleted it.
             if let Ok(stored) = stream.get_raw_message(advisory.stream_seq).await {
-                let task_id = stored
-                    .subject
-                    .strip_prefix("tresle.task.")
-                    .ok_or_else(|| WorkerError::protocol("a stored task has an invalid subject"))?
-                    .parse::<TaskId>()
-                    .map_err(WorkerError::protocol)?;
+                let (task_id, task_version) = protocol::parse_task_subject(&stored.subject)?;
                 let headers = IncomingTaskHeaders::read(Some(&stored.headers))?;
 
-                let (execution, expanded) =
-                    match resolve_execution(engine, &task_id, headers).await? {
-                        ResolveExecution::Ready(execution) => (execution, true),
-                        // No plan and no workflow definition: build step 0 from the headers.
-                        ResolveExecution::WorkflowUnavailable {
-                            run_id,
-                            workflow_id,
-                        } => {
-                            let node = RunTaskNode {
-                                node_id: format!("{run_id}:0"),
-                                step: 0,
-                                task_id,
-                                parent_workflow_id: Some(workflow_id.clone()),
-                                workflow_path: vec![workflow_id.clone()],
-                                parent_node_id: None,
-                            };
-                            let plan = RunPlan {
-                                workflow_id,
-                                nodes: vec![node],
-                            };
-                            let execution = TaskExecution::Workflow {
-                                run_id,
-                                plan,
-                                step: 0,
-                                start: true,
-                            };
-                            (execution, false)
-                        }
-                        ResolveExecution::PlanUnavailable(run_id) => {
-                            return Err(WorkerError::protocol(format!(
-                                "worker cannot find the run plan for \"{run_id}\""
-                            )));
-                        }
+                let execution =
+                    match resolve_execution(engine, &task_id, task_version, headers).await? {
+                        ResolveExecution::Ready(execution) => execution,
                         ResolveExecution::Invalid(error) => {
                             return Err(WorkerError::protocol(error));
                         }
@@ -150,12 +111,6 @@ impl Reaper {
 
                 // Start the next step on a completed result. Fail the workflow on a failure.
                 match stored_result.outcome {
-                    // Retry the advisory. The retry loads the full plan, which can start step 1.
-                    TaskOutcome::Completed { .. } if !expanded => {
-                        return Err(WorkerError::protocol(
-                            "a step 0 result exists, but its run plan is not loaded",
-                        ));
-                    }
                     TaskOutcome::Completed { .. } => {
                         enqueue_next(engine, &execution).await?;
                     }

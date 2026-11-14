@@ -10,7 +10,14 @@ import {
   type StreamConfig,
 } from "@nats-io/jetstream";
 import { connect, nanos, nuid, type NatsConnection } from "@nats-io/transport-node";
-import { createClient, task, type AnyTask, type AnyWorkflow, type Client } from "@tresle/tasks";
+import {
+  createClient,
+  task,
+  workflow,
+  type AnyTask,
+  type AnyWorkflow,
+  type Client,
+} from "@tresle/tasks";
 import {
   ADVISORIES_STREAM,
   encodeJson,
@@ -20,6 +27,7 @@ import {
   readHistory,
   streamModeFromEnv,
   subjects,
+  workflowVersion,
   type HistoryKey,
   type HistoryRecord,
 } from "@tresle/tasks/internal";
@@ -32,6 +40,7 @@ import {
   type TaskResult,
 } from "@tresle/worker";
 import { z } from "zod";
+import protocol from "./fixtures/protocol.json";
 
 const servers = process.env.NATS_URL ?? "nats://localhost:4222";
 
@@ -82,15 +91,44 @@ async function waitForHistory(
 
 describe("tasks", () => {
   test("invalid task ids throw", () => {
-    expect(() => task({ id: "a.b", input: z.object({}), run: () => {} })).toThrow(
+    expect(() => task({ id: "a.b", version: 1, input: z.object({}), run: () => {} })).toThrow(
       /invalid task id/,
     );
+  });
+
+  test("invalid task versions throw", () => {
+    for (const version of [0, -1, 1.5, 2 ** 32]) {
+      expect(() => task({ id: "v", version, input: z.object({}), run: () => {} })).toThrow(
+        /version must be an integer/,
+      );
+    }
+  });
+
+  test("a worker runs only the task version that it registers", async () => {
+    const v2 = task({
+      id: `versioned-${uid()}`,
+      version: 2,
+      input: z.object({ value: z.number() }),
+      run: ({ value }) => value * 2,
+    });
+    await start([v2]);
+
+    const old = await client.triggerTask(v2.id, 1, { value: 1 });
+    const { runId } = await client.trigger(v2, { value: 4 });
+
+    expect(await waitForHistory(runId, 0)).toMatchObject({
+      status: "completed",
+      output: 8,
+      node: { taskId: v2.id, taskVersion: 2 },
+    });
+    expect(await readHistory(jsm, old.runId, 0)).toBeUndefined();
   });
 
   test("the heartbeat keeps a short lease alive during CPU-heavy work", async () => {
     let calls = 0;
     const cpuHeavy = task({
       id: `cpu-heavy-${uid()}`,
+      version: 1,
       input: z.object({}),
       timeoutMs: 5000,
       run: () => {
@@ -147,6 +185,7 @@ describe("tasks", () => {
       await waitForLine("CPU-READY");
       const rescue = task({
         id: taskId,
+        version: 1,
         input: z.object({}),
         timeoutMs: 1000,
         retry: { maxAttempts: 3 },
@@ -171,6 +210,7 @@ describe("tasks", () => {
     let calls = 0;
     const typed = task({
       id: `typed-${uid()}`,
+      version: 1,
       input: z.object({ n: z.number() }),
       run: () => {
         calls++;
@@ -178,9 +218,13 @@ describe("tasks", () => {
     });
     await start([typed]);
     const runId = uid();
-    await jetstream(nc).publish(subjects.task(typed.id), encodeJson({ input: { n: "x" } }), {
-      headers: makeTriggerHeaders(runId),
-    });
+    await jetstream(nc).publish(
+      subjects.task(typed.id, typed.version),
+      encodeJson({ input: { n: "x" } }),
+      {
+        headers: makeTriggerHeaders(runId),
+      },
+    );
 
     expect(await waitForHistory(runId, 0)).toMatchObject({
       status: "failed",
@@ -193,6 +237,7 @@ describe("tasks", () => {
   test("the client validates input before it publishes", async () => {
     const typed = task({
       id: `typed2-${uid()}`,
+      version: 1,
       input: z.object({ n: z.number() }),
       run: () => {},
     });
@@ -204,12 +249,13 @@ describe("tasks", () => {
   test("the client triggers a task by ID without a local schema", async () => {
     const untyped = task({
       id: `untyped-${uid()}`,
+      version: 1,
       input: z.object({ value: z.number() }),
       run: ({ value }) => value + 1,
     });
     await start([untyped]);
 
-    const { runId } = await client.triggerTask(untyped.id, { value: 4 });
+    const { runId } = await client.triggerTask(untyped.id, untyped.version, { value: 4 });
 
     expect(await waitForHistory(runId, 0)).toMatchObject({
       status: "completed",
@@ -222,6 +268,7 @@ describe("tasks", () => {
     let aborted = false;
     const slow = task({
       id: `slow-${uid()}`,
+      version: 1,
       input: z.object({}),
       timeoutMs: 200,
       retry: { maxAttempts: 1 },
@@ -242,6 +289,48 @@ describe("tasks", () => {
       error: { name: "TimeoutError" },
     });
     expect(aborted).toBeTrue();
+  });
+});
+
+describe("workflows", () => {
+  test("the workflow version matches the shared fixture", () => {
+    expect(workflowVersion(protocol.workflowSteps)).toBe(protocol.workflowVersion);
+    expect(subjects.workflow(protocol.workflowId, protocol.workflowVersion)).toBe(
+      protocol.subjects.workflow,
+    );
+    expect(subjects.task(protocol.taskId, protocol.taskVersion)).toBe(protocol.subjects.task);
+  });
+
+  test("the workflow version changes with the order and the task versions", () => {
+    const make = (id: string, version: number) =>
+      task({ id, version, input: z.number(), run: (n) => n });
+    const [a, b, b2] = [make("a", 1), make("b", 1), make("b", 2)];
+    const version = (run: Parameters<typeof workflow>[0]["run"]) =>
+      workflow({ id: "wf", run }).version;
+    expect(version(a.then(b))).toBe(version(a.then(b)));
+    expect(version(a.then(b))).not.toBe(version(b.then(a)));
+    expect(version(a.then(b))).not.toBe(version(a.then(b2)));
+  });
+
+  test("the client triggers only a workflow version that a worker registers", async () => {
+    const make = (name: string, add: number) =>
+      task({ id: `${name}-${uid()}`, version: 1, input: z.number(), run: (n) => n + add });
+    const first = make("first", 1);
+    const registered = workflow({ id: `wf-${uid()}`, run: first.then(make("next", 10)) });
+    const other = workflow({ id: registered.id, run: first.then(make("other", 100)) });
+    await start([registered, first, ...registered.steps.slice(1)]);
+
+    await expect(client.trigger(other, 1)).rejects.toThrow(/is not registered/);
+    await expect(client.triggerWorkflow(other.id, other.version, 1)).rejects.toThrow(
+      /is not registered/,
+    );
+
+    const { runId } = await client.triggerWorkflow(registered.id, registered.version, 1);
+    expect(await waitForHistory(runId, 1)).toMatchObject({
+      status: "completed",
+      output: 12,
+      node: { workflowVersion: registered.version },
+    });
   });
 });
 
@@ -267,6 +356,7 @@ describe("worker", () => {
     };
     const custom = task({
       id: `custom-store-${uid()}`,
+      version: 1,
       input: z.object({ value: z.number() }),
       run: ({ value }) => ({ value: value * 2 }),
     });
@@ -288,7 +378,7 @@ describe("worker", () => {
   });
 
   test("an invalid limit throws", () => {
-    const t = task({ id: `bad-limit-${uid()}`, input: z.object({}), run: () => {} });
+    const t = task({ id: `bad-limit-${uid()}`, version: 1, input: z.object({}), run: () => {} });
     expect(() => new Worker({}, [{ task: t, concurrency: 0 }])).toThrow(/concurrency/);
     expect(() => new Worker({}, [{ task: t, concurrency: 1.5 }])).toThrow(/concurrency/);
   });
@@ -312,7 +402,7 @@ describe("streams", () => {
       async () => {
         const c = await createClient({ servers });
         await c.close();
-        const t = task({ id: `noop-${uid()}`, input: z.object({}), run: () => {} });
+        const t = task({ id: `noop-${uid()}`, version: 1, input: z.object({}), run: () => {} });
         await start([t]);
 
         const cfg = (await jsm.streams.info(HISTORY_STREAM)).config;
