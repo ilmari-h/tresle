@@ -9,7 +9,6 @@ import { nanoid } from "nanoid";
 import {
   assertValidRunId,
   assertValidVersion,
-  encodeJson,
   ensureStreams,
   makeTriggerHeaders,
   msgIds,
@@ -145,10 +144,14 @@ async function triggerTaskById(
   assertValidRunId(runId);
   assertTriggerId("task", id);
   assertValidVersion(`task "${id}"`, version);
-  const ack = await js.publish(subjects.task(id, version), encodeJson({ input }), {
-    msgID: msgIds.step(runId, 0),
-    headers: makeTriggerHeaders(runId),
-  });
+  const ack = await js.publish(
+    subjects.task(id, version),
+    encodeJson(`task "${id}" input`, { input }),
+    {
+      msgID: msgIds.step(runId, 0),
+      headers: makeTriggerHeaders(runId),
+    },
+  );
   return { runId, enqueued: !ack.duplicate };
 }
 
@@ -166,10 +169,14 @@ async function trigger(
   await validateInput(first.id, first.input, input);
 
   if (target.kind === "task") {
-    const ack = await js.publish(subjects.task(target.id, target.version), encodeJson({ input }), {
-      msgID: msgIds.step(runId, 0),
-      headers: makeTriggerHeaders(runId),
-    });
+    const ack = await js.publish(
+      subjects.task(target.id, target.version),
+      encodeJson(`task "${target.id}" input`, { input }),
+      {
+        msgID: msgIds.step(runId, 0),
+        headers: makeTriggerHeaders(runId),
+      },
+    );
     return { runId, enqueued: !ack.duplicate };
   }
 
@@ -194,11 +201,27 @@ async function publishWorkflowStart(
 ): Promise<TriggerResult> {
   const ack = await js.publish(
     subjects.task(first.taskId, first.taskVersion),
-    encodeJson({ input }),
+    encodeJson(`workflow "${workflowId}" input`, { input }),
     {
       msgID: msgIds.step(runId, 0),
       headers: makeTriggerHeaders(runId, { id: workflowId, version }),
     },
   );
   return { runId, enqueued: !ack.duplicate };
+}
+
+const encoder = new TextEncoder();
+
+/** Throws for a `BigInt`, a circular reference, or a `toJSON` that throws. */
+function encodeJson(label: string, value: unknown): Uint8Array {
+  let json: string;
+  try {
+    json = JSON.stringify(value ?? null);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new Error(`${label}: the value cannot be serialized to JSON: ${reason}`, {
+      cause: error,
+    });
+  }
+  return encoder.encode(json);
 }

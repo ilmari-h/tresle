@@ -133,7 +133,3 @@ export async function validateInput<S extends AnySchema>(
   if (result.issues) throw new InputValidationError(taskId, result.issues);
   return result.value;
 }
-
-export function retryDelayMs(policy: Required<RetryPolicy>, attempt: number): number {
-  return Math.min(policy.maxDelayMs, policy.initialDelayMs * policy.factor ** (attempt - 1));
-}

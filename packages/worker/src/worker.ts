@@ -287,7 +287,7 @@ function encodeResult(result: BridgeResult): Buffer {
         error: {
           name: "SerializationError",
           message: error instanceof Error ? error.message : String(error),
-          nonRetryable: false,
+          nonRetryable: true,
         },
       } satisfies BridgeResult),
     );

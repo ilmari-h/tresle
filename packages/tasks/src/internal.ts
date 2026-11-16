@@ -3,7 +3,6 @@ import {
   JetStreamApiError,
   RetentionPolicy,
   StorageType,
-  type JetStreamClient,
   type JetStreamManager,
 } from "@nats-io/jetstream";
 import { headers as natsHeaders, nanos, type MsgHdrs } from "@nats-io/transport-node";
@@ -15,7 +14,6 @@ export const HISTORY_STREAM = "TRESLE_HISTORY";
 export const RESULTS_STREAM = "TRESLE_RESULTS";
 export const WORKFLOWS_STREAM = "TRESLE_WORKFLOWS";
 export const ADVISORIES_STREAM = "TRESLE_ADVISORIES";
-export const REAPER_CONSUMER = "reaper";
 
 export const Header = {
   RunId: "Tresle-Run-Id",
@@ -55,10 +53,6 @@ export interface ResultKey {
   runId: string;
   executionId: string;
 }
-
-export const consumerNames = {
-  task: (taskId: string, version: number) => `task_${taskId}_v${version}`,
-};
 
 export const msgIds = {
   step: (runId: string, step: number) => `${runId}:${step}`,
@@ -191,18 +185,6 @@ export function assertValidExecutionId(executionId: string): void {
   assertValidId("execution id", executionId);
 }
 
-export interface TaskMessage {
-  input: unknown;
-}
-
-export interface StepHeaders {
-  runId: string;
-  step: number;
-  workflowId?: string;
-  workflowStart?: string;
-  workflowVersion?: string;
-}
-
 export interface RunTaskNode {
   nodeId: string;
   step: number;
@@ -234,17 +216,6 @@ export type ExecutionEvent =
   | (EventBase & { type: "workflow_completed"; workflowId: string })
   | (EventBase & { type: "workflow_failed"; workflowId: string; failedNodeId?: string });
 
-export function makeHeaders(h: StepHeaders): MsgHdrs {
-  assertValidRunId(h.runId);
-  const hdrs = natsHeaders();
-  hdrs.set(Header.RunId, h.runId);
-  hdrs.set(Header.Step, String(h.step));
-  if (h.workflowId) hdrs.set(Header.WorkflowId, h.workflowId);
-  if (h.workflowStart) hdrs.set(Header.WorkflowStart, h.workflowStart);
-  if (h.workflowVersion) hdrs.set(Header.WorkflowVersion, h.workflowVersion);
-  return hdrs;
-}
-
 export function makeTriggerHeaders(
   runId: string,
   workflow?: { id: string; version: string },
@@ -259,42 +230,6 @@ export function makeTriggerHeaders(
     hdrs.set(Header.WorkflowVersion, workflow.version);
   }
   return hdrs;
-}
-
-export function readHeaders(hdrs: MsgHdrs | undefined): StepHeaders {
-  const runId = hdrs?.get(Header.RunId);
-  const step = Number(hdrs?.get(Header.Step) ?? "0");
-  if (!runId || !Number.isInteger(step) || step < 0) {
-    throw new Error(`message has no valid ${Header.RunId} or ${Header.Step} header`);
-  }
-  assertValidRunId(runId);
-  const workflowId = readWorkflowId(hdrs?.get(Header.WorkflowId));
-  const workflowStart = readWorkflowId(hdrs?.get(Header.WorkflowStart));
-  if (workflowId && workflowStart) {
-    throw new Error("ambiguous headers");
-  }
-  if (workflowId && step === 0) {
-    throw new Error("a workflow continuation cannot use step zero");
-  }
-  const workflowVersion = hdrs?.get(Header.WorkflowVersion) || undefined;
-  if (workflowId || workflowStart) {
-    if (!workflowVersion) throw new Error("a workflow task has no version");
-    assertValidId("workflow version", workflowVersion);
-  }
-  return { runId, step, workflowId, workflowStart, workflowVersion };
-}
-
-function readWorkflowId(value: string | undefined): string | undefined {
-  if (!value) return undefined;
-  assertValidId("workflow id", value);
-  return value;
-}
-
-const encoder = new TextEncoder();
-
-export function encodeJson(value: unknown): Uint8Array {
-  // TODO Safety?
-  return encoder.encode(JSON.stringify(value ?? null));
 }
 
 export type TaskResult =
@@ -357,17 +292,6 @@ export async function readWorkflowDefinition(
   return stored ? stored.json<WorkflowDefinition>() : undefined;
 }
 
-export async function readReceipt(
-  jsm: JetStreamManager,
-  runId: string,
-  key: HistoryKey,
-): Promise<ResultReceipt | undefined> {
-  const stored = await jsm.streams.getMessage(HISTORY_STREAM, {
-    last_by_subj: subjects.history(runId, key),
-  });
-  return stored ? stored.json<ResultReceipt>() : undefined;
-}
-
 export async function readResult(
   jsm: JetStreamManager,
   key: ResultKey,
@@ -386,76 +310,5 @@ export async function readHistory(
   return readResult(jsm, { runId, executionId: String(key) });
 }
 
-/**
- * Writes the record only if the key has no record yet.
- * Returns the record that is in the stream after the call: this one, or the one that won.
- */
-export async function writeHistoryOnce(
-  js: JetStreamClient,
-  jsm: JetStreamManager,
-  runId: string,
-  key: HistoryKey,
-  record: HistoryRecord,
-): Promise<{ written: boolean; record: HistoryRecord }> {
-  try {
-    await js.publish(subjects.result({ runId, executionId: String(key) }), encodeJson(record), {
-      expect: { lastSubjectSequence: 0 },
-    });
-    return { written: true, record };
-  } catch (err) {
-    if (
-      err instanceof JetStreamApiError &&
-      err.code === JetStreamApiCodes.StreamWrongLastSequence
-    ) {
-      const existing = await readHistory(jsm, runId, key);
-      if (existing) return { written: false, record: existing };
-    }
-    throw err;
-  }
-}
-
-export async function writeReceiptOnce(
-  js: JetStreamClient,
-  jsm: JetStreamManager,
-  runId: string,
-  key: HistoryKey,
-  receipt: ResultReceipt,
-): Promise<{ written: boolean; receipt: ResultReceipt }> {
-  try {
-    await js.publish(subjects.history(runId, key), encodeJson(receipt), {
-      expect: { lastSubjectSequence: 0 },
-    });
-    return { written: true, receipt };
-  } catch (err) {
-    if (
-      err instanceof JetStreamApiError &&
-      err.code === JetStreamApiCodes.StreamWrongLastSequence
-    ) {
-      const existing = await readReceipt(jsm, runId, key);
-      if (existing) return { written: false, receipt: existing };
-    }
-    throw err;
-  }
-}
-
-export async function appendExecutionEvent(
-  js: JetStreamClient,
-  event: ExecutionEvent,
-): Promise<void> {
-  try {
-    await js.publish(subjects.event(event.runId, event.eventId), encodeJson(event), {
-      expect: { lastSubjectSequence: 0 },
-    });
-  } catch (err) {
-    if (
-      err instanceof JetStreamApiError &&
-      err.code === JetStreamApiCodes.StreamWrongLastSequence
-    ) {
-      return;
-    }
-    throw err;
-  }
-}
-
 export { isNonRetryable } from "./errors.ts";
-export { retryDelayMs, validateInput } from "./task.ts";
+export { validateInput } from "./task.ts";

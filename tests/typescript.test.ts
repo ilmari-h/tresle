@@ -20,7 +20,6 @@ import {
 } from "@tresle/tasks";
 import {
   ADVISORIES_STREAM,
-  encodeJson,
   ensureStreams,
   HISTORY_STREAM,
   makeTriggerHeaders,
@@ -220,7 +219,7 @@ describe("tasks", () => {
     const runId = uid();
     await jetstream(nc).publish(
       subjects.task(typed.id, typed.version),
-      encodeJson({ input: { n: "x" } }),
+      JSON.stringify({ input: { n: "x" } }),
       {
         headers: makeTriggerHeaders(runId),
       },
