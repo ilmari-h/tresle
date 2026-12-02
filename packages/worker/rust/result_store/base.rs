@@ -1,5 +1,5 @@
 use super::ResultsStoreError;
-use crate::{ExecutionId, RunId, error::ErrorInfo, protocol::RunTaskNode};
+use crate::{ExecutionId, ProjectId, RunId, error::ErrorInfo, protocol::RunTaskNode};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -7,20 +7,26 @@ use serde_json::Value;
 #[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ResultKey {
+    pub project_id: ProjectId,
     pub run_id: RunId,
     pub execution_id: ExecutionId,
 }
 
 impl ResultKey {
-    pub fn new(run_id: RunId, execution_id: ExecutionId) -> Self {
+    pub fn new(project_id: ProjectId, run_id: RunId, execution_id: ExecutionId) -> Self {
         Self {
+            project_id,
             run_id,
             execution_id,
         }
     }
 
-    pub(crate) fn for_step(run_id: &RunId, step: u32) -> Self {
-        Self::new(run_id.clone(), ExecutionId::for_step(step))
+    pub(crate) fn for_step(project_id: &ProjectId, run_id: &RunId, step: u32) -> Self {
+        Self::new(
+            project_id.clone(),
+            run_id.clone(),
+            ExecutionId::for_step(step),
+        )
     }
 }
 

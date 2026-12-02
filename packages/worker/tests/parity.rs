@@ -276,7 +276,8 @@ async fn trace(scenario: &Scenario) -> Vec<Value> {
 
     eventually("a terminal result", || async {
         for step in 0..=last_step {
-            let subject = protocol::result_subject(&run.id, &step.to_string().parse().unwrap());
+            let subject =
+                protocol::result_subject(&run.project, &run.id, &step.to_string().parse().unwrap());
             let result = run.read(protocol::RESULTS_STREAM, &subject).await?;
             if result["status"] == "failed" || step == last_step {
                 return Some(());

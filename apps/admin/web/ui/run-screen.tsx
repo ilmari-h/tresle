@@ -3,13 +3,16 @@ import type { RunDetail, TaskView } from "../../src/types.ts";
 import { FlowChart } from "./flow-chart.tsx";
 import { Status, duration } from "./status.tsx";
 
-export function RunScreen({ runId }: { runId: string }) {
+export function RunScreen({ projectId, runId }: { projectId: string; runId: string }) {
   const [run, setRun] = useState<RunDetail | null>();
   const [selected, setSelected] = useState<TaskView>();
   const [, tick] = useState(0);
   useEffect(() => {
     async function refresh() {
-      const r = await fetch(`/api/runs/${encodeURIComponent(runId)}`, { cache: "no-store" });
+      const r = await fetch(
+        `/api/runs/${encodeURIComponent(projectId)}/${encodeURIComponent(runId)}`,
+        { cache: "no-store" },
+      );
       if (r.status === 404) setRun((old) => old ?? null);
       if (r.ok) {
         const next: RunDetail = await r.json();
@@ -24,7 +27,7 @@ export function RunScreen({ runId }: { runId: string }) {
       clearInterval(poll);
       clearInterval(clock);
     };
-  }, [runId]);
+  }, [projectId, runId]);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (e.key === "Escape") setSelected(undefined);
@@ -51,7 +54,9 @@ export function RunScreen({ runId }: { runId: string }) {
         </a>
         <div className="min-w-0 flex-1">
           <div className="truncate text-sm font-semibold">{run.workflowId}</div>
-          <div className="mono truncate text-[11px] text-[var(--muted)]">{run.runId}</div>
+          <div className="mono truncate text-[11px] text-[var(--muted)]">
+            {run.projectId} / {run.runId}
+          </div>
         </div>
         <Status value={run.status} />
         <span className="mono text-xs">{duration(run.startedAt, run.finishedAt)}</span>

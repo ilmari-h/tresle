@@ -1,5 +1,5 @@
 import type { AnyTask, AnyWorkflow, ResultKey, TaskContext, TaskResult } from "@tresle/tasks";
-import { isNonRetryable, validateInput } from "@tresle/tasks/internal";
+import { assertValidProjectId, isNonRetryable, validateInput } from "@tresle/tasks/internal";
 import { createRequire } from "node:module";
 import { consoleLogger, scoped, taskScope, type Logger } from "./logger.ts";
 
@@ -15,6 +15,12 @@ export type Registrable =
       readonly task?: never;
       readonly concurrency?: never;
     };
+
+export interface WorkerProject {
+  readonly project: string;
+  readonly tasks: readonly Registrable[];
+  readonly connection: ConnectionConfig;
+}
 
 export type AuthConfig =
   | { type: "token"; token: string }
@@ -38,11 +44,14 @@ export interface ExponentialBackoff {
 
 export type PullBackoff = ExponentialBackoff | readonly number[];
 
-export interface WorkerConfig {
+export interface ConnectionConfig {
   servers?: string | readonly string[];
   name?: string;
   auth?: AuthConfig;
   tls?: TlsConfig;
+}
+
+export interface WorkerConfig {
   /** Lease length. The worker extends it with a heartbeat at a third of this value. Default 30000. */
   ackWaitMs?: number;
   logger?: Logger;
@@ -64,12 +73,14 @@ export interface RunningWorker {
 }
 
 interface Registration {
+  project: string;
   item: AnyTask | AnyWorkflow;
   concurrency: number;
 }
 
 interface Invocation {
   invocationId: string;
+  projectId: string;
   taskId: string;
   runId: string;
   workflowId?: string;
@@ -111,25 +122,32 @@ const DEFAULT_CONCURRENCY = 10;
 
 export class Worker {
   private readonly registrations: readonly Registration[];
+  private readonly connections = new Map<string, ConnectionConfig>();
 
   constructor(
     private readonly config: WorkerConfig,
-    registrations: readonly Registrable[],
+    projects: readonly WorkerProject[],
   ) {
     const byKey = new Map<string, Registration>();
-    for (const registration of registrations) {
-      const item = registration.task ?? registration.workflow;
-      if (!item) throw new Error("a registration must contain a task or workflow");
-      const concurrency =
-        item.kind === "task" ? (registration.concurrency ?? DEFAULT_CONCURRENCY) : 1;
-      if (!Number.isInteger(concurrency) || concurrency < 1) {
-        throw new Error(`concurrency must be an integer >= 1, got ${concurrency}`);
+    for (const { project, tasks, connection } of projects) {
+      assertValidProjectId(project);
+      if (this.connections.has(project)) throw new Error(`duplicate project "${project}"`);
+      validateConnection(connection);
+      this.connections.set(project, connection);
+      for (const registration of tasks) {
+        const item = registration.task ?? registration.workflow;
+        if (!item) throw new Error("a registration must contain a task or workflow");
+        const concurrency =
+          item.kind === "task" ? (registration.concurrency ?? DEFAULT_CONCURRENCY) : 1;
+        if (!Number.isInteger(concurrency) || concurrency < 1) {
+          throw new Error(`concurrency must be an integer >= 1, got ${concurrency}`);
+        }
+        const key = `${project}/${item.kind}:${item.id}`;
+        if (byKey.has(key)) {
+          throw new Error(`duplicate ${item.kind} id "${item.id}" in project "${project}"`);
+        }
+        byKey.set(key, { project, item, concurrency });
       }
-      const key = `${item.kind}:${item.id}`;
-      if (byKey.has(key)) {
-        throw new Error(`duplicate ${item.kind} id "${item.id}"`);
-      }
-      byKey.set(key, { item, concurrency });
     }
     this.registrations = [...byKey.values()];
   }
@@ -141,12 +159,23 @@ export class Worker {
     const { logger = consoleLogger, resultStore, ...config } = this.config;
     validateConfig(config);
     const tasks = new Map<string, AnyTask>();
-    const nativeTasks: unknown[] = [];
-    const nativeWorkflows: unknown[] = [];
-    for (const { item, concurrency } of this.registrations) {
+    const nativeProjects = new Map<
+      string,
+      { project: string; connection: unknown; tasks: unknown[]; workflows: unknown[] }
+    >();
+    for (const [project, connection] of this.connections) {
+      nativeProjects.set(project, {
+        project,
+        connection: normalizeConnection(connection),
+        tasks: [],
+        workflows: [],
+      });
+    }
+    for (const { project, item, concurrency } of this.registrations) {
+      const native = nativeProjects.get(project)!;
       if (item.kind === "task") {
-        tasks.set(item.id, item);
-        nativeTasks.push({
+        tasks.set(taskKey(project, item.id), item);
+        native.tasks.push({
           id: item.id,
           version: item.version,
           retry: item.retry,
@@ -154,7 +183,7 @@ export class Worker {
           concurrency,
         });
       } else {
-        nativeWorkflows.push({
+        native.workflows.push({
           id: item.id,
           steps: item.tasks.map(({ task, workflowPath }) => ({
             taskId: task.id,
@@ -168,21 +197,22 @@ export class Worker {
     const controllers = new Map<string, AbortController>();
     const runTask = async (payload: Buffer): Promise<Buffer> => {
       const invocation = JSON.parse(payload.toString("utf8")) as Invocation;
-      const task = tasks.get(invocation.taskId);
+      const task = tasks.get(taskKey(invocation.projectId, invocation.taskId));
       if (!task) {
         return encodeResult({
           ok: false,
           error: {
             name: "TaskNotRegisteredError",
-            message: `task "${invocation.taskId}" is not registered in this Bun worker`,
+            message: `task "${invocation.taskId}" of project "${invocation.projectId}" is not registered in this Bun worker`,
             nonRetryable: false,
           },
         });
       }
       const controller = new AbortController();
       controllers.set(invocation.invocationId, controller);
-      const log = scoped(logger, taskScope(task.id, invocation.runId));
+      const log = scoped(logger, taskScope(invocation.projectId, task.id, invocation.runId));
       const context: TaskContext = {
+        projectId: invocation.projectId,
         taskId: task.id,
         runId: invocation.runId,
         workflowId: invocation.workflowId,
@@ -223,8 +253,8 @@ export class Worker {
       ? (payload: Buffer) => dispatchResultStore(resultStore, payload)
       : undefined;
     const running = await loadNative().startWorker(
-      Buffer.from(JSON.stringify(normalizeConfig(config))),
-      Buffer.from(JSON.stringify({ tasks: nativeTasks, workflows: nativeWorkflows })),
+      Buffer.from(JSON.stringify(config)),
+      Buffer.from(JSON.stringify([...nativeProjects.values()])),
       runTask,
       cancel,
       nativeLog,
@@ -232,6 +262,10 @@ export class Worker {
     );
     return { stop: () => running.stop() };
   }
+}
+
+function taskKey(project: string, taskId: string): string {
+  return `${project}/${taskId}`;
 }
 
 async function dispatchResultStore(store: ResultStore, payload: Buffer): Promise<Buffer> {
@@ -292,7 +326,7 @@ function encodeResult(result: BridgeResult): Buffer {
   }
 }
 
-function normalizeConfig(config: Omit<WorkerConfig, "logger" | "resultStore">): unknown {
+function normalizeConnection(config: ConnectionConfig): unknown {
   return {
     ...config,
     servers:
@@ -311,11 +345,14 @@ function validateConfig(config: Omit<WorkerConfig, "logger" | "resultStore">): v
   ) {
     throw new Error("ackWaitMs must be an integer >= 3");
   }
-  if (config.tls && Boolean(config.tls.certFile) !== Boolean(config.tls.keyFile)) {
-    throw new Error("tls.certFile and tls.keyFile must be set together");
-  }
   if (Array.isArray(config.pullBackoff) && config.pullBackoff.length === 0) {
     throw new Error("pullBackoff: the schedule must have at least one entry");
+  }
+}
+
+function validateConnection(config: ConnectionConfig): void {
+  if (config.tls && Boolean(config.tls.certFile) !== Boolean(config.tls.keyFile)) {
+    throw new Error("tls.certFile and tls.keyFile must be set together");
   }
 }
 

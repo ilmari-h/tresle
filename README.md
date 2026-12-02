@@ -78,18 +78,21 @@ export const fulfillOrder = workflow({
 });
 
 // Worker process
-await new Worker(
-  { servers: "nats://localhost:4222" },
-  [
-    { workflow: fulfillOrder },
-    { task: fetchOrder },
-    { task: reserveInventory },
-    { task: sendConfirmation },
-  ],
-).start();
+await new Worker({}, [
+  {
+    project: "shop",
+    connection: { servers: "nats://localhost:4222" },
+    tasks: [
+      { workflow: fulfillOrder },
+      { task: fetchOrder },
+      { task: reserveInventory },
+      { task: sendConfirmation },
+    ],
+  },
+]).start();
 
 // Client process
-const client = await createClient({ servers: "nats://localhost:4222" });
+const client = await createClient({ servers: "nats://localhost:4222", project: "shop" });
 await client.trigger(fulfillOrder, { orderId: "order-1042" });
 ```
 
@@ -99,7 +102,10 @@ The `tresle-worker` crate includes task and workflow definitions, the worker, an
 
 ```rust
 use serde::{Deserialize, Serialize};
-use tresle_worker::{Client, Task, TaskContext, TaskError, Worker, WorkerConfig, Workflow};
+use tresle_worker::{
+    Client, ConnectionConfig, Project, ProjectId, Task, TaskContext, TaskError, Worker,
+    WorkerConfig, Workflow,
+};
 
 #[derive(Clone, Deserialize, Serialize)]
 struct AddInput { a: i64, b: i64 }
@@ -115,17 +121,22 @@ async fn add(
     Ok(AddOutput { value: input.a + input.b })
 }
 
-let config = WorkerConfig::default();
+let connection = ConnectionConfig::default();
 let add = Task::new("add", 1, (), add)?;
 let workflow = Workflow::new("add-workflow", add.reference())?;
 let workflow_to_trigger = workflow.clone();
 
+let project = ProjectId::try_from("shop")?;
 let running = Worker::new(
-    config.clone(),
-    vec![workflow.registration(), add.registration(10)],
+    WorkerConfig::default(),
+    vec![Project::new(
+        &project,
+        connection.clone(),
+        vec![workflow.registration(), add.registration(10)],
+    )?],
 ).start().await?;
 
-let client = Client::connect(config.connection).await?;
+let client = Client::connect(project, connection).await?;
 client.trigger(&workflow_to_trigger, AddInput { a: 1, b: 2 }).await?;
 ```
 
@@ -133,26 +144,26 @@ See the complete runnable [Rust example](./examples/rust/src/main.rs).
 
 ### NATS JetStream
 
-Any JetStream client can invoke a registered task. Publish the input envelope to the task subject `tresle.task.<id>.<version>` with a run ID and unique message ID. Wait for the JetStream publish acknowledgement. Its `duplicate` field tells you whether the server accepted a new run.
+Any JetStream client can invoke a registered task. Publish the input envelope to the task subject `tresle.task.<project>.<id>.<version>` with a run ID and the message ID `<project>:<run ID>:0`. Wait for the JetStream publish acknowledgement. Its `duplicate` field tells you whether the server accepted a new run.
 
 ```text
-subject: tresle.task.sum.1
+subject: tresle.task.shop.sum.1
 
 headers:
-  Nats-Msg-Id: run-123:0
+  Nats-Msg-Id: shop:run-123:0
   Tresle-Run-Id: run-123
 
 payload:
   {"input":{"a":1,"b":2}}
 ```
 
-To start a registered workflow, publish to its first task subject. Put the workflow ID in the workflow-start header and the workflow version in the version header. The worker log shows the version of each workflow that it registers, for example `workflow:our-workflow@3f1c0a9e5b7d2c41`.
+To start a registered workflow, publish to its first task subject. Put the workflow ID in the workflow-start header and the workflow version in the version header. The worker log shows the version of each workflow that it registers, for example `registered workflow shop/our-workflow@3f1c0a9e5b7d2c41`.
 
 ```text
-subject: tresle.task.sum.1
+subject: tresle.task.shop.sum.1
 
 headers:
-  Nats-Msg-Id: run-123:0
+  Nats-Msg-Id: shop:run-123:0
   Tresle-Run-Id: run-123
   Tresle-Workflow-Start: our-workflow
   Tresle-Workflow-Version: 3f1c0a9e5b7d2c41
@@ -182,16 +193,35 @@ A workflow has no version field. Its version is a hash of its steps: the order o
 
 Do not delete an entry from `TRESLE_WORKFLOWS` while a run uses it.
 
+## Projects
+
+Each project in a worker has its own NATS connection. To isolate projects, give each project the credentials of its own NATS account:
+
+```ts
+new Worker({}, [
+  {
+    project: "billing",
+    connection: { servers, auth: { type: "credentials", path: "billing.creds" } },
+    tasks,
+  },
+  {
+    project: "support",
+    connection: { servers, auth: { type: "credentials", path: "support.creds" } },
+    tasks,
+  },
+]);
+```
+
 ## JetStream layout
 
 | Object | Use |
 |---|---|
-| Stream `TRESLE_TASKS` | Work queue for subjects `tresle.task.<id>.<version>`. |
+| Stream `TRESLE_TASKS` | Work queue for subjects `tresle.task.<project>.<id>.<version>`. |
 | Stream `TRESLE_HISTORY` | Execution events and one terminal receipt for each task execution. |
 | Stream `TRESLE_RESULTS` | Complete task inputs and outputs or failure reasons. |
 | Stream `TRESLE_WORKFLOWS` | One immutable entry for each registered workflow version. |
 | Stream `TRESLE_ADVISORIES` | Work queue. Stores the `MAX_DELIVERIES` advisories of `TRESLE_TASKS`. |
-| Consumer `task_<id>_v<version>` | One durable pull consumer for each registered task version. |
+| Consumer `<project>_task_<id>_v<version>` | One durable pull consumer for each registered task version in a project. |
 | Consumer `reaper` on `TRESLE_ADVISORIES` | Shared by all workers. |
 
 The default result store uses `TRESLE_RESULTS`.

@@ -1,12 +1,12 @@
 use crate::{
-    RunId, TaskId, WorkflowId, WorkflowVersion,
+    ProjectId, RunId, TaskId, WorkflowId, WorkflowVersion,
     config::WorkerConfig,
     error::{TaskError, WorkerError},
     logging::default_dispatch,
     model::TaskContext,
     protocol::{self, IncomingTaskHeaders, RunTaskNode, TASKS_STREAM},
     result_store::{NatsResultsStore, ResultKey, ResultsStore, TaskOutcome, TaskResult},
-    task::{Registration, RegistrationItem},
+    task::{ErasedTask, Project, RegistrationItem},
     workflow_registry::{NatsWorkflowRegistry, WorkflowDefinition},
 };
 use async_nats::jetstream::{
@@ -19,7 +19,7 @@ use futures_util::StreamExt;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
+    collections::HashSet,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -41,16 +41,16 @@ const PULL_EXPIRES: Duration = Duration::from_secs(2);
 
 pub struct Worker {
     config: WorkerConfig,
-    registrations: Vec<Registration>,
+    projects: Vec<Project>,
     results_store: Option<Arc<dyn ResultsStore>>,
     log_dispatch: Option<Dispatch>,
 }
 
 impl Worker {
-    pub fn new(config: WorkerConfig, registrations: Vec<Registration>) -> Self {
+    pub fn new(config: WorkerConfig, projects: Vec<Project>) -> Self {
         Self {
             config,
-            registrations,
+            projects,
             results_store: None,
             log_dispatch: None,
         }
@@ -64,13 +64,13 @@ impl Worker {
     #[cfg(feature = "napi")]
     pub(crate) fn from_parts(
         config: WorkerConfig,
-        registrations: Vec<Registration>,
+        projects: Vec<Project>,
         results_store: Option<Arc<dyn ResultsStore>>,
         log_dispatch: Dispatch,
     ) -> Self {
         Self {
             config,
-            registrations,
+            projects,
             results_store,
             log_dispatch: Some(log_dispatch),
         }
@@ -86,119 +86,134 @@ impl Worker {
     async fn start_inner(self, log_dispatch: Dispatch) -> Result<RunningWorker, WorkerError> {
         // Reject a bad config or registration list before connecting.
         self.config.validate().map_err(WorkerError::Config)?;
-        validate_registrations(&self.registrations)?;
-        info!(
-            "worker starting: {}",
-            self.config.connection.servers.join(", ")
-        );
-
-        // Split the registrations into tasks to consume and workflows to register.
-        let mut task_registrations = Vec::new();
-        let mut workflows = Vec::new();
-        for registration in self.registrations {
-            match registration.item {
-                RegistrationItem::Task { task, concurrency } => {
-                    task_registrations.push((task, concurrency));
-                }
-                RegistrationItem::Workflow { id, steps } => {
-                    workflows.push(WorkflowDefinition::new(id, steps));
-                }
-            }
+        validate_projects(&self.projects)?;
+        for project in &self.projects {
+            project.connection.validate().map_err(|error| {
+                WorkerError::Config(format!("project \"{}\": {error}", project.id))
+            })?;
         }
 
-        // Connect to NATS, create or check the streams, and register the workflow definitions.
-        let client = connect(&self.config.connection).await?;
-        let context = jetstream::new(client.clone());
-        let workflow_registry = NatsWorkflowRegistry::new(context.clone());
-        let setup = async {
-            ensure_streams(
-                &context,
-                self.config.connection.stream_mode(),
-                self.results_store.is_none(),
-            )
-            .await?;
-            for definition in &workflows {
-                workflow_registry.register(definition).await?;
+        let stop = CancellationToken::new();
+        let mut engines = Vec::new();
+        let mut loops = Vec::new();
+        let started = async {
+            for project in self.projects {
+                let connection = project.connection.clone();
+                info!(
+                    "project {}: connecting to {}",
+                    project.id,
+                    connection.servers.join(", ")
+                );
+                let client = connect(&connection).await?;
+                let context = jetstream::new(client.clone());
+                let engine = Arc::new(Engine {
+                    client,
+                    results_store: self
+                        .results_store
+                        .clone()
+                        .unwrap_or_else(|| Arc::new(NatsResultsStore::new(context.clone()))),
+                    history_store: NatsHistoryStore::new(context.clone()),
+                    workflow_registry: NatsWorkflowRegistry::new(context.clone()),
+                    context,
+                    config: self.config.clone(),
+                    stop: stop.clone(),
+                    log_dispatch: log_dispatch.clone(),
+                });
+                engines.push(engine.clone());
+
+                ensure_streams(
+                    &engine.context,
+                    connection.stream_mode(),
+                    self.results_store.is_none(),
+                )
+                .await?;
+                start_project(&engine, project, &mut loops).await?;
             }
             Ok::<_, WorkerError>(())
-        };
-        if let Err(error) = setup.await {
-            let _ = client.drain().await;
-            return Err(error);
         }
+        .await;
 
-        // Build the shared state that every pull loop uses.
-        let results_store = self
-            .results_store
-            .unwrap_or_else(|| Arc::new(NatsResultsStore::new(context.clone())));
-        let history_store = NatsHistoryStore::new(context.clone());
-        let engine = Arc::new(Engine {
-            client: client.clone(),
-            context,
-            results_store,
-            history_store,
-            workflow_registry,
-            config: self.config,
-            stop: CancellationToken::new(),
-            log_dispatch,
-        });
-
-        // Start the reaper. It fails task messages that use all their deliveries.
-        let mut loops = Vec::new();
-        loops.push(Reaper::start(&engine).await?);
-
-        for definition in &workflows {
-            info!(
-                "registered workflow {}@{}",
-                definition.workflow_id, definition.version
-            );
-        }
-
-        // Create or update each task's shared consumer, then start its pull loops.
-        for (task, concurrency) in task_registrations {
-            let name = protocol::task_consumer(&task.id, task.version);
-            let consumer = upsert_consumer(
-                &engine,
-                TASKS_STREAM,
-                &name,
-                Some(protocol::task_subject(&task.id, task.version)),
-                task.retry.max_attempts as i64,
-            )
-            .await?;
-            info!(
-                "registered task {}@v{} (concurrency {concurrency})",
-                task.id, task.version
-            );
-
-            // Start one loop per concurrency slot. Each loop runs one message at a time.
-            for _ in 0..concurrency {
-                let engine = engine.clone();
-                let task = task.clone();
-                let consumer = consumer.clone();
-                let name = name.clone();
-                let log_dispatch = engine.log_dispatch.clone();
-                loops.push(tokio::spawn(
-                    async move {
-                        pull_loop(engine, name, consumer, move |engine, message| {
-                            let task = task.clone();
-                            async move { execute_task(engine, task, message).await }
-                        })
-                        .await;
-                    }
-                    .with_subscriber(log_dispatch),
-                ));
-            }
-        }
-
-        // Return a handle that stops all loops.
-        info!("worker ready");
-        Ok(RunningWorker {
+        let running = RunningWorker {
             inner: Arc::new(RunningWorkerInner {
-                engine,
+                engines,
+                stop,
+                log_dispatch,
                 loops: Mutex::new(Some(loops)),
             }),
-        })
+        };
+        if let Err(error) = started {
+            let _ = running.stop_loops().await;
+            return Err(error);
+        }
+        info!("worker ready");
+        Ok(running)
     }
+}
+
+/// Registers the workflows of `project`, then starts its reaper and its task pull loops.
+async fn start_project(
+    engine: &Arc<Engine>,
+    project: Project,
+    loops: &mut Vec<JoinHandle<()>>,
+) -> Result<(), WorkerError> {
+    let mut tasks = Vec::new();
+    for registration in project.registrations {
+        match registration.item {
+            RegistrationItem::Task { task, concurrency } => tasks.push((task, concurrency)),
+            RegistrationItem::Workflow { id, steps } => {
+                let definition = WorkflowDefinition::new(id, steps);
+                engine
+                    .workflow_registry
+                    .register(&project.id, &definition)
+                    .await?;
+                info!(
+                    "registered workflow {}/{}@{}",
+                    project.id, definition.workflow_id, definition.version
+                );
+            }
+        }
+    }
+
+    // The reaper fails task messages that use all their deliveries.
+    loops.push(Reaper::start(engine).await?);
+
+    for (task, concurrency) in tasks {
+        let name = protocol::task_consumer(&project.id, &task.id, task.version);
+        let consumer = upsert_consumer(
+            engine,
+            TASKS_STREAM,
+            &name,
+            Some(protocol::task_subject(&project.id, &task.id, task.version)),
+            task.retry.max_attempts as i64,
+        )
+        .await?;
+        info!(
+            "registered task {}/{}@v{} (concurrency {concurrency})",
+            project.id, task.id, task.version
+        );
+
+        // Each loop runs one message at a time.
+        for _ in 0..concurrency {
+            let engine = engine.clone();
+            let project = project.id.clone();
+            let task = task.clone();
+            let consumer = consumer.clone();
+            let name = name.clone();
+            let log_dispatch = engine.log_dispatch.clone();
+            loops.push(tokio::spawn(
+                async move {
+                    pull_loop(engine, name, consumer, move |engine, message| {
+                        let project = project.clone();
+                        let task = task.clone();
+                        async move { execute_task(engine, project, task, message).await }
+                    })
+                    .await;
+                }
+                .with_subscriber(log_dispatch),
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[derive(Clone)]
@@ -207,18 +222,20 @@ pub struct RunningWorker {
 }
 
 struct RunningWorkerInner {
-    engine: Arc<Engine>,
+    engines: Vec<Arc<Engine>>,
+    stop: CancellationToken,
+    log_dispatch: Dispatch,
     loops: Mutex<Option<Vec<JoinHandle<()>>>>,
 }
 
 impl RunningWorker {
     pub async fn stop(&self) -> Result<(), WorkerError> {
-        let log_dispatch = self.inner.engine.log_dispatch.clone();
+        let log_dispatch = self.inner.log_dispatch.clone();
         self.stop_loops().with_subscriber(log_dispatch).await
     }
 
     async fn stop_loops(&self) -> Result<(), WorkerError> {
-        self.inner.engine.stop.cancel();
+        self.inner.stop.cancel();
         if let Some(loops) = self.inner.loops.lock().await.take() {
             info!("worker stopping");
             for result in futures_util::future::join_all(loops).await {
@@ -226,12 +243,9 @@ impl RunningWorker {
                     error!("worker loop failed: {error}");
                 }
             }
-            self.inner
-                .engine
-                .client
-                .drain()
-                .await
-                .map_err(WorkerError::nats)?;
+            for engine in &self.inner.engines {
+                engine.client.drain().await.map_err(WorkerError::nats)?;
+            }
             info!("worker stopped");
         }
         Ok(())
@@ -249,55 +263,60 @@ struct Engine {
     log_dispatch: Dispatch,
 }
 
-fn validate_registrations(registrations: &[Registration]) -> Result<(), WorkerError> {
-    if registrations.is_empty() {
+fn validate_projects(projects: &[Project]) -> Result<(), WorkerError> {
+    if projects
+        .iter()
+        .all(|project| project.registrations.is_empty())
+    {
         return Err(WorkerError::Registration(
             "provide at least one task or workflow".into(),
         ));
     }
-    let mut seen = HashMap::<String, &'static str>::new();
-    for registration in registrations {
-        let (kind, id) = match &registration.item {
-            RegistrationItem::Task { task, concurrency } => {
-                if *concurrency == 0 {
-                    return Err(WorkerError::Registration(
-                        "concurrency must be an integer >= 1, got 0".into(),
-                    ));
+    let mut seen = HashSet::<(&str, &'static str, &str)>::new();
+    for project in projects {
+        for registration in &project.registrations {
+            let (kind, id) = match &registration.item {
+                RegistrationItem::Task { task, concurrency } => {
+                    if *concurrency == 0 {
+                        return Err(WorkerError::Registration(
+                            "concurrency must be an integer >= 1, got 0".into(),
+                        ));
+                    }
+                    if task.version == 0 {
+                        return Err(WorkerError::Registration(format!(
+                            "task \"{}\": version must be at least 1",
+                            task.id
+                        )));
+                    }
+                    if task.retry.max_attempts == 0 {
+                        return Err(WorkerError::Registration(format!(
+                            "task \"{}\": retry.maxAttempts must be at least 1",
+                            task.id
+                        )));
+                    }
+                    ("task", task.id.as_str())
                 }
-                if task.version == 0 {
-                    return Err(WorkerError::Registration(format!(
-                        "task \"{}\": version must be at least 1",
-                        task.id
-                    )));
+                RegistrationItem::Workflow { id, steps } => {
+                    if steps.is_empty() {
+                        return Err(WorkerError::Registration(format!(
+                            "workflow \"{id}\" has no tasks"
+                        )));
+                    }
+                    if let Some(step) = steps.iter().find(|step| step.task_version == 0) {
+                        return Err(WorkerError::Registration(format!(
+                            "workflow \"{id}\": task \"{}\" has version 0, use at least 1",
+                            step.task_id
+                        )));
+                    }
+                    ("workflow", id.as_str())
                 }
-                if task.retry.max_attempts == 0 {
-                    return Err(WorkerError::Registration(format!(
-                        "task \"{}\": retry.maxAttempts must be at least 1",
-                        task.id
-                    )));
-                }
-                ("task", task.id.as_str())
+            };
+            if !seen.insert((project.id.as_str(), kind, id)) {
+                return Err(WorkerError::Registration(format!(
+                    "duplicate {kind} id \"{id}\" in project \"{}\"",
+                    project.id
+                )));
             }
-            RegistrationItem::Workflow { id, steps } => {
-                if steps.is_empty() {
-                    return Err(WorkerError::Registration(format!(
-                        "workflow \"{id}\" has no tasks"
-                    )));
-                }
-                if let Some(step) = steps.iter().find(|step| step.task_version == 0) {
-                    return Err(WorkerError::Registration(format!(
-                        "workflow \"{id}\": task \"{}\" has version 0, use at least 1",
-                        step.task_id
-                    )));
-                }
-                ("workflow", id.as_str())
-            }
-        };
-        let key = format!("{kind}:{id}");
-        if seen.insert(key, kind).is_some() {
-            return Err(WorkerError::Registration(format!(
-                "duplicate {kind} id \"{id}\""
-            )));
         }
     }
     Ok(())
@@ -413,6 +432,7 @@ struct TaskInputEnvelope {
 #[derive(Clone, Debug)]
 enum TaskExecution {
     Standalone {
+        project: ProjectId,
         run_id: RunId,
         task_id: TaskId,
         task_version: u32,
@@ -424,6 +444,17 @@ enum TaskExecution {
 }
 
 impl TaskExecution {
+    fn project(&self) -> &ProjectId {
+        match self {
+            Self::Standalone { project, .. } => project,
+            Self::Workflow { plan, .. } => &plan.project,
+        }
+    }
+
+    fn result_key(&self) -> ResultKey {
+        ResultKey::for_step(self.project(), self.run_id(), self.step())
+    }
+
     fn run_id(&self) -> &RunId {
         match self {
             Self::Standalone { run_id, .. } => run_id,
@@ -444,6 +475,7 @@ impl TaskExecution {
                 run_id,
                 task_id,
                 task_version,
+                ..
             } => RunTaskNode {
                 node_id: format!("{run_id}:0"),
                 step: 0,
@@ -494,6 +526,7 @@ enum ResolveExecution {
 
 async fn resolve_execution(
     engine: &Engine,
+    project: &ProjectId,
     task_id: &TaskId,
     task_version: u32,
     headers: IncomingTaskHeaders,
@@ -502,6 +535,7 @@ async fn resolve_execution(
         IncomingTaskHeaders::Standalone { run_id } => {
             // Standalone task, return
             return Ok(ResolveExecution::Ready(TaskExecution::Standalone {
+                project: project.clone(),
                 run_id,
                 task_id: task_id.clone(),
                 task_version,
@@ -523,12 +557,22 @@ async fn resolve_execution(
     };
 
     // Load this workflows definition from TRESLE_WORKFLOWS, registered by *some* worker, not necessarily this one.
-    let Some(definition) = engine.workflow_registry.get(&workflow_id, &version).await? else {
+    let Some(definition) = engine
+        .workflow_registry
+        .get(project, &workflow_id, &version)
+        .await?
+    else {
         return Ok(ResolveExecution::Invalid(format!(
             "workflow \"{workflow_id}\" version {version} is not registered"
         )));
     };
-    Ok(RunPlan::build(run_id, &definition).into_execution(step, task_id, task_version))
+    Ok(
+        RunPlan::build(project.clone(), run_id, &definition).into_execution(
+            step,
+            task_id,
+            task_version,
+        ),
+    )
 }
 
 async fn load_predecessor_output(
@@ -542,7 +586,7 @@ async fn load_predecessor_output(
             "the task is not a workflow continuation",
         ));
     }
-    let key = ResultKey::for_step(execution.run_id(), step - 1);
+    let key = ResultKey::for_step(execution.project(), execution.run_id(), step - 1);
     let Some(receipt) = history_store.get(&key).await? else {
         return Ok(PredecessorOutput::Pending(
             "the predecessor receipt is missing",
@@ -568,7 +612,8 @@ async fn load_predecessor_output(
 
 async fn execute_task(
     engine: Arc<Engine>,
-    task: crate::task::ErasedTask,
+    project: ProjectId,
+    task: ErasedTask,
     message: jetstream::Message,
 ) -> Result<(), WorkerError> {
     // Resolve the message into a standalone task or a validated workflow execution.
@@ -583,19 +628,25 @@ async fn execute_task(
             return Ok(());
         }
     };
-    let execution = match resolve_execution(&engine, &task.id, task.version, headers).await? {
-        ResolveExecution::Ready(execution) => execution,
-        ResolveExecution::Invalid(error) => {
-            error!("dropping message {}: {error}", message.subject);
-            message
-                .ack_with(AckKind::Term)
-                .await
-                .map_err(WorkerError::nats)?;
-            return Ok(());
-        }
-    };
+    let execution =
+        match resolve_execution(&engine, &project, &task.id, task.version, headers).await? {
+            ResolveExecution::Ready(execution) => execution,
+            ResolveExecution::Invalid(error) => {
+                error!("dropping message {}: {error}", message.subject);
+                message
+                    .ack_with(AckKind::Term)
+                    .await
+                    .map_err(WorkerError::nats)?;
+                return Ok(());
+            }
+        };
     let attempt = message.info().map_err(WorkerError::nats)?.delivered as u32;
-    let span = info_span!("task", task_id = %task.id, run_id = %execution.run_id());
+    let span = info_span!(
+        "task",
+        project = %project,
+        task_id = %task.id,
+        run_id = %execution.run_id()
+    );
     run_task(engine, task, message, execution, attempt)
         .instrument(span)
         .await
@@ -603,7 +654,7 @@ async fn execute_task(
 
 async fn run_task(
     engine: Arc<Engine>,
-    task: crate::task::ErasedTask,
+    task: ErasedTask,
     message: jetstream::Message,
     execution: TaskExecution,
     attempt: u32,
@@ -638,6 +689,7 @@ async fn run_task(
             .ok_or_else(|| WorkerError::protocol("workflow start has no input"))?;
         append_event(
             &engine,
+            execution.project(),
             json!({
                 "eventId": format!("{}:{workflow_id}:workflow_started", execution.run_id()),
                 "type": "workflow_started",
@@ -688,7 +740,7 @@ async fn run_task(
 
     // Check if we already have a result.
     // A durable result wins over a redelivery. Repair its receipt and continue the workflow without task execution.
-    let result_key = ResultKey::for_step(execution.run_id(), execution.step());
+    let result_key = execution.result_key();
     if let Some(existing) = find_or_repair_committed_result(&engine, &result_key).await? {
         if existing.node.as_ref() != Some(&execution.node()) {
             error!(
@@ -734,6 +786,7 @@ async fn run_task(
     .await?;
     let task_cancel = engine.stop.child_token();
     let context = TaskContext {
+        project_id: execution.project().clone(),
         task_id: task.id.clone(),
         run_id: execution.run_id().clone(),
         workflow_id: execution.workflow_id().cloned(),
@@ -823,6 +876,7 @@ async fn run_task(
                         let failed_node_id = execution.node().node_id;
                         append_workflow_terminal(
                             &engine,
+                            execution.project(),
                             execution.run_id(),
                             workflow_id,
                             "workflow_failed",
@@ -949,6 +1003,7 @@ async fn enqueue_next(engine: &Engine, execution: &TaskExecution) -> Result<(), 
     let Some(node) = plan.nodes.get(next_step as usize) else {
         return append_workflow_terminal(
             engine,
+            &plan.project,
             &plan.run_id,
             &plan.workflow_id,
             "workflow_completed",
@@ -972,11 +1027,15 @@ async fn publish_step(
             &plan.version,
             node.step,
         ))
-        .message_id(format!("{}:{}", plan.run_id, node.step));
+        .message_id(protocol::step_message_id(
+            &plan.project,
+            &plan.run_id,
+            node.step,
+        ));
     engine
         .context
         .send_publish(
-            protocol::task_subject(&node.task_id, node.task_version),
+            protocol::task_subject(&plan.project, &node.task_id, node.task_version),
             publish,
         )
         .await
@@ -986,7 +1045,11 @@ async fn publish_step(
     Ok(())
 }
 
-async fn append_event(engine: &Engine, event: Value) -> Result<(), WorkerError> {
+async fn append_event(
+    engine: &Engine,
+    project: &ProjectId,
+    event: Value,
+) -> Result<(), WorkerError> {
     let run_id = event["runId"]
         .as_str()
         .ok_or_else(|| WorkerError::protocol("event has no runId"))?
@@ -995,7 +1058,7 @@ async fn append_event(engine: &Engine, event: Value) -> Result<(), WorkerError> 
     let event_id = event["eventId"]
         .as_str()
         .ok_or_else(|| WorkerError::protocol("event has no eventId"))?;
-    let subject = protocol::event_subject(&run_id, event_id);
+    let subject = protocol::event_subject(project, &run_id, event_id);
     let payload = Bytes::from(serde_json::to_vec(&event).map_err(WorkerError::protocol)?);
     let publish = PublishMessage::build()
         .payload(payload)
@@ -1021,11 +1084,12 @@ async fn append_task_event(
     if let Some(input) = input {
         event["input"] = input;
     }
-    append_event(engine, event).await
+    append_event(engine, execution.project(), event).await
 }
 
 async fn append_workflow_terminal(
     engine: &Engine,
+    project: &ProjectId,
     run_id: &RunId,
     workflow_id: &WorkflowId,
     kind: &str,
@@ -1038,7 +1102,7 @@ async fn append_workflow_terminal(
     if let Some(node_id) = failed_node_id {
         event["failedNodeId"] = json!(node_id);
     }
-    append_event(engine, event).await
+    append_event(engine, project, event).await
 }
 
 fn now() -> String {
@@ -1054,10 +1118,10 @@ pub(crate) fn raw_task(
     timeout_ms: Option<u64>,
     handler: crate::model::Handler,
     concurrency: usize,
-) -> Registration {
-    Registration {
+) -> crate::task::Registration {
+    crate::task::Registration {
         item: RegistrationItem::Task {
-            task: crate::task::ErasedTask {
+            task: ErasedTask {
                 id,
                 version,
                 retry,
@@ -1070,8 +1134,11 @@ pub(crate) fn raw_task(
 }
 
 #[cfg(feature = "napi")]
-pub(crate) fn raw_workflow(id: WorkflowId, steps: Vec<crate::task::WorkflowStep>) -> Registration {
-    Registration {
+pub(crate) fn raw_workflow(
+    id: WorkflowId,
+    steps: Vec<crate::task::WorkflowStep>,
+) -> crate::task::Registration {
+    crate::task::Registration {
         item: RegistrationItem::Workflow { id, steps },
     }
 }

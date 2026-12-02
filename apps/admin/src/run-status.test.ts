@@ -4,6 +4,7 @@ import { addDuration } from "./run-status.ts";
 import type { RunDetail } from "./types.ts";
 
 const running: RunDetail = {
+  projectId: "test",
   runId: "run-1",
   workflowId: "example",
   status: "running",
@@ -61,7 +62,7 @@ describe("run status durations", () => {
     const startedAt = "2026-01-01T00:00:00.250Z";
     const finishedAt = "2026-01-01T00:00:01.750Z";
     const node = { nodeId: "run-1:0", step: 0, taskId: "example-task", taskVersion: 1 };
-    const run = buildRunDetail("run-1", [
+    const run = buildRunDetail("test", "run-1", [
       {
         runId: "run-1",
         value: {

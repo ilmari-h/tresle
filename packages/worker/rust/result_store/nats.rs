@@ -15,7 +15,7 @@ impl NatsResultsStore {
     }
 
     fn subject(&self, key: &ResultKey) -> String {
-        protocol::result_subject(&key.run_id, &key.execution_id)
+        protocol::result_subject(&key.project_id, &key.run_id, &key.execution_id)
     }
 
     // A publish error can occur after NATS stores the result. Read the key to find the winning result.

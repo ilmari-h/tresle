@@ -4,10 +4,11 @@ import type { RunDetail, RunStatusDetail, TaskStatusDetail, TaskView } from "./t
 
 export async function getRunStatus(
   js: JetStream,
+  projectId: string,
   runId: string,
   nowMs = Date.now(),
 ): Promise<RunStatusDetail | undefined> {
-  const run = await getRun(js, runId);
+  const run = await getRun(js, projectId, runId);
   return run ? addDuration(run, nowMs) : undefined;
 }
 

@@ -1,5 +1,5 @@
 use crate::{
-    IdError, TaskId, WorkflowId, WorkflowVersion,
+    ConnectionConfig, IdError, ProjectId, TaskId, WorkflowId, WorkflowVersion,
     error::TaskError,
     model::{Handler, RetryPolicy, TaskContext},
 };
@@ -298,6 +298,31 @@ pub(crate) enum RegistrationItem {
 
 pub struct Registration {
     pub(crate) item: RegistrationItem,
+}
+
+/// The tasks and workflows that a worker runs for one project.
+pub struct Project {
+    pub(crate) id: ProjectId,
+    pub(crate) registrations: Vec<Registration>,
+    pub(crate) connection: ConnectionConfig,
+}
+
+impl Project {
+    pub fn new(
+        id: impl AsRef<str>,
+        connection: ConnectionConfig,
+        registrations: Vec<Registration>,
+    ) -> Result<Self, IdError> {
+        Ok(Self {
+            id: ProjectId::try_from(id.as_ref())?,
+            registrations,
+            connection,
+        })
+    }
+
+    pub fn id(&self) -> &ProjectId {
+        &self.id
+    }
 }
 
 #[cfg(test)]

@@ -14,6 +14,7 @@ import {
 
 const servers = process.env.NATS_URL ?? "nats://localhost:4222";
 const adminUrl = process.env.ADMIN_URL ?? "http://localhost:3000";
+const project = "examples";
 
 const registrations: Registrable[] = [
   // Root workflow definition.
@@ -33,12 +34,14 @@ const registrations: Registrable[] = [
   { task: rankSources },
   { task: composeIdea },
 ];
-const running = await new Worker({ servers }, registrations).start();
-const client = await createClient({ servers });
+const running = await new Worker({}, [
+  { project, connection: { servers }, tasks: registrations },
+]).start();
+const client = await createClient({ servers, project });
 
 try {
   const { runId } = await client.trigger(ideate, { topic: "Neon city at night" });
-  console.log(`run started: ${adminUrl}/web/${runId}`);
+  console.log(`run started: ${adminUrl}/web/${project}/${runId}`);
 
   // The last step writes its history record when the run ends.
   const lastStep = ideate.steps.length - 1;

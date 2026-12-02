@@ -26,6 +26,7 @@ export interface WorkflowView {
 }
 
 export interface RunSummary {
+  projectId: string;
   runId: string;
   workflowId: string;
   status: RunStatus;

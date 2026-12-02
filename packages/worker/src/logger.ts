@@ -26,7 +26,7 @@ function line(level: Level, stream: NodeJS.WriteStream, message: string): string
   return `${new Date().toISOString()} ${styled} ${message}`;
 }
 
-/** Writes `2026-11-17T10:42:03.120Z [INFO] my-task:run-id message`. */
+/** Writes `2026-11-17T10:42:03.120Z [INFO] my-project:my-task:run-id message`. */
 export const consoleLogger: Logger = {
   info: (m, ...a) => console.info(line("info", process.stdout, m), ...a),
   warn: (m, ...a) => console.warn(line("warn", process.stderr, m), ...a),
@@ -41,6 +41,6 @@ export function scoped(logger: Logger, scope: string): Logger {
   };
 }
 
-export function taskScope(taskId: string, runId: string): string {
-  return `${taskId}:${runId}`;
+export function taskScope(projectId: string, taskId: string, runId: string): string {
+  return `${projectId}:${taskId}:${runId}`;
 }

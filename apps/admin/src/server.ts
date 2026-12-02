@@ -25,7 +25,7 @@ const server = Bun.serve({
   routes: {
     "/": Response.redirect("/web"),
     "/web": runsPage,
-    "/web/:runId": runPage,
+    "/web/:projectId/:runId": runPage,
     "/api/*": api.fetch,
   },
 });

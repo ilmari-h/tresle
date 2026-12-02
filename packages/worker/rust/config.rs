@@ -99,8 +99,6 @@ pub struct ConnectionConfig {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkerConfig {
-    #[serde(flatten)]
-    pub connection: ConnectionConfig,
     #[serde(default = "default_ack_wait")]
     pub ack_wait_ms: u64,
     #[serde(default)]
@@ -129,7 +127,6 @@ impl Default for ConnectionConfig {
 impl Default for WorkerConfig {
     fn default() -> Self {
         Self {
-            connection: ConnectionConfig::default(),
             ack_wait_ms: default_ack_wait(),
             pull_backoff: PullBackoff::default(),
         }
@@ -138,7 +135,6 @@ impl Default for WorkerConfig {
 
 impl WorkerConfig {
     pub(crate) fn validate(&self) -> Result<(), String> {
-        self.connection.validate()?;
         if self.ack_wait_ms < 3 {
             return Err("ackWaitMs must be at least 3".into());
         }

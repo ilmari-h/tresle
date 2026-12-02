@@ -17,8 +17,8 @@ export interface ApiDeps {
 /**
  * Creates the HTTP API under `/api`.
  * `GET /api/runs` serves pages from the cached run list.
- * `GET /api/runs/:runId` reads one run from JetStream for each request.
- * `GET /api/runs/:runId/status` adds current duration metadata to the full run details.
+ * `GET /api/runs/:projectId/:runId` reads one run from JetStream for each request.
+ * `GET /api/runs/:projectId/:runId/status` adds current duration metadata to the full run details.
  */
 export function createApi({ js, runList }: ApiDeps): Hono {
   const api = new Hono().basePath("/api");
@@ -28,13 +28,13 @@ export function createApi({ js, runList }: ApiDeps): Hono {
     return c.json(pageOf(await runList.get(), limit, c.req.query("cursor")));
   });
 
-  api.get("/runs/:runId/status", async (c) => {
-    const run = await getRunStatus(js, c.req.param("runId"));
+  api.get("/runs/:projectId/:runId/status", async (c) => {
+    const run = await getRunStatus(js, c.req.param("projectId"), c.req.param("runId"));
     return run ? c.json(run) : c.json({ error: "Run not found" }, 404);
   });
 
-  api.get("/runs/:runId", async (c) => {
-    const run = await getRun(js, c.req.param("runId"));
+  api.get("/runs/:projectId/:runId", async (c) => {
+    const run = await getRun(js, c.req.param("projectId"), c.req.param("runId"));
     return run ? c.json(run) : c.json({ error: "Run not found" }, 404);
   });
 

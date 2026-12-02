@@ -60,7 +60,7 @@ impl NatsHistoryStore {
             .get_stream(HISTORY_STREAM)
             .await
             .map_err(WorkerError::nats)?;
-        let subject = protocol::history_subject(&key.run_id, &key.execution_id);
+        let subject = protocol::history_subject(&key.project_id, &key.run_id, &key.execution_id);
         match stream.get_last_raw_message_by_subject(&subject).await {
             Ok(message) => serde_json::from_slice(&message.payload)
                 .map(Some)
@@ -75,7 +75,7 @@ impl NatsHistoryStore {
         key: &ResultKey,
         receipt: ResultReceipt,
     ) -> Result<ResultReceipt, WorkerError> {
-        let subject = protocol::history_subject(&key.run_id, &key.execution_id);
+        let subject = protocol::history_subject(&key.project_id, &key.run_id, &key.execution_id);
         let payload = Bytes::from(serde_json::to_vec(&receipt).map_err(WorkerError::protocol)?);
         let publish = PublishMessage::build()
             .payload(payload)

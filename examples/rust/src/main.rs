@@ -2,8 +2,8 @@ use serde::{Deserialize, Serialize};
 use std::{sync::Arc, time::Duration};
 use tokio::sync::Mutex;
 use tresle_worker::{
-    Client, ConnectionConfig, StreamMode, Task, TaskContext, TaskError, Worker, WorkerConfig,
-    Workflow,
+    Client, ConnectionConfig, Project, ProjectId, StreamMode, Task, TaskContext, TaskError, Worker,
+    WorkerConfig, Workflow,
 };
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -95,10 +95,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         stream_mode: Some(StreamMode::Create),
         ..Default::default()
     };
-    let config = WorkerConfig {
-        connection: connection.clone(),
-        ..Default::default()
-    };
 
     let fetch = Task::new("rust-example-fetch", 1, (), fetch_sources)?;
     let report = Task::new("rust-example-report", 1, (), write_report)?;
@@ -108,18 +104,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .then(report.reference())
         .then(save.reference());
     let workflow_to_trigger = workflow.clone();
+    let project = ProjectId::try_from("examples")?;
     let running = Worker::new(
-        config,
-        vec![
-            workflow.registration(),
-            fetch.registration(4),
-            report.registration(4),
-            save.registration(4),
-        ],
+        WorkerConfig::default(),
+        vec![Project::new(
+            &project,
+            connection.clone(),
+            vec![
+                workflow.registration(),
+                fetch.registration(4),
+                report.registration(4),
+                save.registration(4),
+            ],
+        )?],
     )
     .start()
     .await?;
-    let client = Client::connect(connection).await?;
+    let client = Client::connect(project, connection).await?;
 
     let trigger = client
         .trigger(

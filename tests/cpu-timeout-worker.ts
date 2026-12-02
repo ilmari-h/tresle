@@ -2,7 +2,7 @@ import { task } from "@tresle/tasks";
 import { Worker } from "@tresle/worker";
 import { z } from "zod";
 
-const [taskId, servers] = process.argv.slice(2);
+const [project, taskId, servers] = process.argv.slice(2);
 const cpuTask = task({
   id: taskId!,
   version: 1,
@@ -15,5 +15,7 @@ const cpuTask = task({
   },
 });
 
-await new Worker({ servers, ackWaitMs: 500 }, [{ task: cpuTask, concurrency: 1 }]).start();
+await new Worker({ ackWaitMs: 500 }, [
+  { project: project!, connection: { servers }, tasks: [{ task: cpuTask, concurrency: 1 }] },
+]).start();
 console.log("CPU-READY");

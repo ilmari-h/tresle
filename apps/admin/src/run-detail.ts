@@ -1,4 +1,5 @@
 import {
+  assertValidProjectId,
   assertValidRunId,
   HISTORY_STREAM,
   readResult,
@@ -16,16 +17,21 @@ interface RunMessage {
 
 /**
  * Reads all history messages of one run from the stream and returns the run with its tasks.
- * Returns undefined if the run ID is not valid or the stream has no message for it.
+ * Returns undefined if an ID is not valid or the stream has no message for the run.
  */
-export async function getRun(js: JetStream, runId: string): Promise<RunDetail | undefined> {
-  // The run ID goes into a subject filter, so "." "*" and ">" must not get through.
+export async function getRun(
+  js: JetStream,
+  projectId: string,
+  runId: string,
+): Promise<RunDetail | undefined> {
+  // The IDs go into a subject filter, so "." "*" and ">" must not get through.
   try {
+    assertValidProjectId(projectId);
     assertValidRunId(runId);
   } catch {
     return undefined;
   }
-  const filter = `tresle.history.${runId}.>`;
+  const filter = `tresle.history.${projectId}.${runId}.>`;
   const { state } = await js.manager.streams.info(HISTORY_STREAM, { subjects_filter: filter });
   const count = Object.values(state.subjects ?? {}).reduce((sum, n) => sum + n, 0);
 
@@ -36,6 +42,7 @@ export async function getRun(js: JetStream, runId: string): Promise<RunDetail | 
       if ("type" in message.value) return { runId: message.runId, value: message.value };
       if (!message.executionId) throw new Error("this receipt has no execution ID");
       const result = await readResult(js.manager, {
+        projectId: message.projectId,
         runId: message.runId,
         executionId: message.executionId,
       });
@@ -43,11 +50,15 @@ export async function getRun(js: JetStream, runId: string): Promise<RunDetail | 
       return { runId: message.runId, value: result };
     }),
   );
-  return resolved.length > 0 ? buildRunDetail(runId, resolved) : undefined;
+  return resolved.length > 0 ? buildRunDetail(projectId, runId, resolved) : undefined;
 }
 
 /** Builds the run, its tasks, and its workflows from the messages of one run, oldest first. */
-export function buildRunDetail(runId: string, messages: RunMessage[]): RunDetail {
+export function buildRunDetail(
+  projectId: string,
+  runId: string,
+  messages: RunMessage[],
+): RunDetail {
   const tasks = tasksOf(messages);
   const events = messages.map(({ value }) => value).filter((value) => "type" in value);
   const started = events.find((event) => event.type === "workflow_started");
@@ -60,6 +71,7 @@ export function buildRunDetail(runId: string, messages: RunMessage[]): RunDetail
   const workflowId = started?.workflowId ?? standaloneTask?.taskId ?? "task";
   const status = runStatus(ended, standaloneTask);
   return {
+    projectId,
     runId,
     workflowId,
     status,

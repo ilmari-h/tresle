@@ -1,4 +1,4 @@
-use crate::{RunId, TaskId, WorkflowId, error::TaskError};
+use crate::{ProjectId, RunId, TaskId, WorkflowId, error::TaskError};
 use serde::{Deserialize, Serialize};
 use std::{future::Future, pin::Pin, sync::Arc};
 use tokio_util::sync::CancellationToken;
@@ -49,6 +49,7 @@ const fn default_factor() -> f64 {
 
 #[derive(Clone)]
 pub struct TaskContext {
+    pub project_id: ProjectId,
     pub task_id: TaskId,
     pub run_id: RunId,
     pub workflow_id: Option<WorkflowId>,

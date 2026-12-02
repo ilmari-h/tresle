@@ -1,6 +1,10 @@
 import { useEffect, useState } from "react";
-import type { RunListResponse } from "../../src/types.ts";
+import type { RunListResponse, RunSummary } from "../../src/types.ts";
 import { Status, duration } from "./status.tsx";
+
+function runKey(run: RunSummary): string {
+  return `${run.projectId}/${run.runId}`;
+}
 
 export function RunsList() {
   const [data, setData] = useState<RunListResponse>({ runs: [] });
@@ -12,8 +16,8 @@ export function RunsList() {
       if (r.ok) {
         const fresh: RunListResponse = await r.json();
         setData((previous) => {
-          const byId = new Map(previous.runs.map((run) => [run.runId, run]));
-          for (const run of fresh.runs) byId.set(run.runId, run);
+          const byId = new Map(previous.runs.map((run) => [runKey(run), run]));
+          for (const run of fresh.runs) byId.set(runKey(run), run);
           return {
             runs: [...byId.values()].sort((a, b) => b.startedAt.localeCompare(a.startedAt)),
             nextCursor: previous.runs.length > 100 ? previous.nextCursor : fresh.nextCursor,
@@ -41,7 +45,7 @@ export function RunsList() {
         setData((previous) => ({
           runs: [
             ...previous.runs,
-            ...next.runs.filter((run) => !previous.runs.some((old) => old.runId === run.runId)),
+            ...next.runs.filter((run) => !previous.runs.some((old) => runKey(old) === runKey(run))),
           ],
           nextCursor: next.nextCursor,
         }));
@@ -62,8 +66,9 @@ export function RunsList() {
         <div className="text-xs text-[var(--muted)]">Polling every 2 seconds</div>
       </header>
       <div className="overflow-hidden rounded-lg border border-[var(--line)] bg-[var(--panel)]">
-        <div className="grid grid-cols-[1fr_150px_120px_110px_90px] gap-3 border-b border-[var(--line)] px-4 py-2 text-[11px] uppercase tracking-wider text-[var(--muted)]">
+        <div className="grid grid-cols-[1fr_120px_150px_120px_110px_90px] gap-3 border-b border-[var(--line)] px-4 py-2 text-[11px] uppercase tracking-wider text-[var(--muted)]">
           <span>Workflow</span>
+          <span>Project</span>
           <span>Run</span>
           <span>Status</span>
           <span>Duration</span>
@@ -76,11 +81,12 @@ export function RunsList() {
         ) : (
           data.runs.map((run) => (
             <a
-              key={run.runId}
-              href={`/web/${encodeURIComponent(run.runId)}`}
-              className="grid grid-cols-[1fr_150px_120px_110px_90px] gap-3 border-b border-[var(--line)] px-4 py-3 text-sm transition hover:bg-white/[.025] last:border-0"
+              key={runKey(run)}
+              href={`/web/${encodeURIComponent(run.projectId)}/${encodeURIComponent(run.runId)}`}
+              className="grid grid-cols-[1fr_120px_150px_120px_110px_90px] gap-3 border-b border-[var(--line)] px-4 py-3 text-sm transition hover:bg-white/[.025] last:border-0"
             >
               <strong className="truncate font-medium">{run.workflowId}</strong>
+              <span className="truncate text-xs text-[var(--muted)]">{run.projectId}</span>
               <span className="mono truncate text-xs text-[var(--muted)]">{run.runId}</span>
               <Status value={run.status} />
               <span className="mono text-xs">{duration(run.startedAt, run.finishedAt)}</span>

@@ -1,10 +1,11 @@
 use crate::{
-    ResultKey, ResultsStore, ResultsStoreError, RunId, RunningWorker, TaskId, TaskResult, Worker,
-    WorkerConfig, WorkflowId,
+    ProjectId, ResultKey, ResultsStore, ResultsStoreError, RunId, RunningWorker, TaskId,
+    TaskResult, Worker, WorkerConfig, WorkflowId,
+    config::ConnectionConfig,
     error::TaskError,
     logging::{self, Line, LineSink},
     model::{Handler, RetryPolicy},
-    task::WorkflowStep,
+    task::{Project, WorkflowStep},
     worker,
 };
 use async_trait::async_trait;
@@ -28,7 +29,9 @@ static INVOCATION_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct NativeRegistrations {
+struct NativeProject {
+    project: ProjectId,
+    connection: ConnectionConfig,
     tasks: Vec<NativeTask>,
     workflows: Vec<NativeWorkflow>,
 }
@@ -55,6 +58,7 @@ struct NativeWorkflow {
 #[serde(rename_all = "camelCase")]
 struct Invocation {
     invocation_id: String,
+    project_id: ProjectId,
     task_id: TaskId,
     run_id: RunId,
     workflow_id: Option<WorkflowId>,
@@ -182,7 +186,7 @@ pub async fn start_worker(
 ) -> napi::Result<NativeRunningWorker> {
     let config: WorkerConfig = serde_json::from_slice(&config)
         .map_err(|error| napi::Error::from_reason(format!("invalid worker config: {error}")))?;
-    let registrations: NativeRegistrations = serde_json::from_slice(&registrations)
+    let registrations: Vec<NativeProject> = serde_json::from_slice(&registrations)
         .map_err(|error| napi::Error::from_reason(format!("invalid registrations: {error}")))?;
     let log_sink: LineSink = Arc::new(move |line: Line<'_>| {
         let level = match line.level {
@@ -195,24 +199,31 @@ pub async fn start_worker(
             let _ = log.call(Buffer::from(bytes), ThreadsafeFunctionCallMode::NonBlocking);
         }
     });
-    let mut native = Vec::with_capacity(registrations.tasks.len() + registrations.workflows.len());
-    for task in registrations.tasks {
-        let handler = js_handler(run_task.clone(), cancel.clone());
-        native.push(worker::raw_task(
-            task.id,
-            task.version,
-            task.retry,
-            task.timeout_ms,
-            handler,
-            task.concurrency,
-        ));
-    }
-    for workflow in registrations.workflows {
-        native.push(worker::raw_workflow(workflow.id, workflow.steps));
+    let mut projects = Vec::with_capacity(registrations.len());
+    for native in registrations {
+        let mut entries = Vec::with_capacity(native.tasks.len() + native.workflows.len());
+        for task in native.tasks {
+            entries.push(worker::raw_task(
+                task.id,
+                task.version,
+                task.retry,
+                task.timeout_ms,
+                js_handler(run_task.clone(), cancel.clone()),
+                task.concurrency,
+            ));
+        }
+        for workflow in native.workflows {
+            entries.push(worker::raw_workflow(workflow.id, workflow.steps));
+        }
+        projects.push(Project {
+            id: native.project,
+            registrations: entries,
+            connection: native.connection,
+        });
     }
     let results_store =
         result_store.map(|callback| Arc::new(JsResultsStore { callback }) as Arc<dyn ResultsStore>);
-    let running = Worker::from_parts(config, native, results_store, logging::dispatch(log_sink))
+    let running = Worker::from_parts(config, projects, results_store, logging::dispatch(log_sink))
         .start()
         .await
         .map_err(to_napi_error)?;
@@ -227,6 +238,7 @@ fn js_handler(run_task: AsyncBufferCallback, cancel: BufferCallback) -> Handler 
             let invocation_id = INVOCATION_ID.fetch_add(1, Ordering::Relaxed).to_string();
             let invocation = Invocation {
                 invocation_id: invocation_id.clone(),
+                project_id: context.project_id.clone(),
                 task_id: context.task_id.clone(),
                 run_id: context.run_id,
                 workflow_id: context.workflow_id,

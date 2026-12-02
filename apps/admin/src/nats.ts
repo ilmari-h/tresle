@@ -22,6 +22,7 @@ export interface JetStream {
  * or a terminal result receipt, which has no `type` field.
  */
 export interface HistoryMessage {
+  projectId: string;
   runId: string;
   executionId?: string;
   value: ExecutionEvent | ResultReceipt;
@@ -50,10 +51,11 @@ export async function* readHistory(
   try {
     const messages = await consumer.fetch({ max_messages: count, expires: FETCH_EXPIRES_MS });
     for await (const message of messages) {
-      // Subject: tresle.history.<runId>.<rest>
-      const [, , runId, key] = message.subject.split(".");
-      if (runId) {
+      // Subject: tresle.history.<projectId>.<runId>.<rest>
+      const [, , projectId, runId, key] = message.subject.split(".");
+      if (projectId && runId) {
         yield {
+          projectId,
           runId,
           ...(key !== "event" && { executionId: key }),
           value: message.json(),

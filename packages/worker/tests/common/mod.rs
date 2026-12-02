@@ -17,9 +17,9 @@ use std::{
 };
 use tokio::sync::Mutex;
 use tresle_worker::{
-    Client, Composable, ConnectionConfig, ExecutionId, Registration, RunId, RunningWorker,
-    StreamMode, Task, TaskContext, TaskError, TaskId, Triggerable, Worker, WorkerConfig, Workflow,
-    protocol,
+    Client, Composable, ConnectionConfig, ExecutionId, Project, ProjectId, Registration, RunId,
+    RunningWorker, StreamMode, Task, TaskContext, TaskError, TaskId, Triggerable, Worker,
+    WorkerConfig, Workflow, protocol,
 };
 
 pub const WAIT: Duration = Duration::from_secs(10);
@@ -38,10 +38,7 @@ pub fn connection() -> ConnectionConfig {
 }
 
 pub fn config() -> WorkerConfig {
-    WorkerConfig {
-        connection: connection(),
-        ..Default::default()
-    }
+    WorkerConfig::default()
 }
 
 /// Serializes the tests that use shared server state: streams, or the shared reaper consumer.
@@ -91,6 +88,7 @@ pub fn counted<I, O>(
 /// One test's view of NATS. All ids get a unique suffix, so tests can share one server.
 pub struct World {
     suffix: String,
+    pub project: ProjectId,
     pub client: Client,
     pub nats: async_nats::Client,
     pub js: jetstream::Context,
@@ -99,14 +97,17 @@ pub struct World {
 
 impl World {
     pub async fn new() -> Self {
-        let client = Client::connect(connection())
+        let suffix = nanoid::nanoid!(10, &nanoid::alphabet::SAFE[2..]).to_lowercase();
+        let project = ProjectId::try_from(format!("project-{suffix}")).unwrap();
+        let client = Client::connect(project.clone(), connection())
             .await
             .expect("connect the client");
         let nats = async_nats::connect(servers())
             .await
             .expect("connect to NATS");
         Self {
-            suffix: nanoid::nanoid!(10, &nanoid::alphabet::SAFE[2..]).to_lowercase(),
+            suffix,
+            project,
             client,
             js: jetstream::new(nats.clone()),
             nats,
@@ -160,7 +161,17 @@ impl World {
     ) -> RunningWorker {
         let mut config = config();
         configure(&mut config);
-        let worker = Worker::new(config, registrations.into_iter().collect())
+        let project = Project::new(
+            &self.project,
+            connection(),
+            registrations.into_iter().collect(),
+        )
+        .unwrap();
+        self.worker_for(config, vec![project]).await
+    }
+
+    pub async fn worker_for(&self, config: WorkerConfig, projects: Vec<Project>) -> RunningWorker {
+        let worker = Worker::new(config, projects)
             .start()
             .await
             .expect("start the worker");
@@ -170,7 +181,7 @@ impl World {
 
     /// The registry entry of `workflow`, if a worker registered it.
     pub async fn registered<I, O>(&self, workflow: &Workflow<I, O>) -> Option<Value> {
-        let subject = protocol::workflow_subject(workflow.id(), &workflow.version());
+        let subject = protocol::workflow_subject(&self.project, workflow.id(), &workflow.version());
         let message = self
             .js
             .get_stream(protocol::WORKFLOWS_STREAM)
@@ -210,6 +221,7 @@ impl World {
 
     pub fn run(&self, run_id: &str) -> Run {
         Run {
+            project: self.project.clone(),
             id: RunId::try_from(run_id).unwrap(),
             js: self.js.clone(),
         }
@@ -247,7 +259,7 @@ impl World {
     }
 
     pub async fn assert_idle(&self, task: &TaskId, version: u32) {
-        let consumer = protocol::task_consumer(task, version);
+        let consumer = protocol::task_consumer(&self.project, task, version);
         eventually(&format!("an idle {consumer}"), || async {
             let pending = self.pending(protocol::TASKS_STREAM, &consumer).await;
             (pending == 0).then_some(())
@@ -265,7 +277,9 @@ impl World {
             .await
             .unwrap()
             .get_consumer::<jetstream::consumer::pull::Config>(&protocol::task_consumer(
-                task, version,
+                &self.project,
+                task,
+                version,
             ))
             .await
             .unwrap();
@@ -305,6 +319,7 @@ impl World {
 /// The stored records of one run.
 #[derive(Clone)]
 pub struct Run {
+    pub project: ProjectId,
     pub id: RunId,
     js: jetstream::Context,
 }
@@ -330,7 +345,7 @@ impl Run {
     }
 
     fn result_subject(&self, step: u32) -> String {
-        protocol::result_subject(&self.id, &ExecutionId::for_step(step))
+        protocol::result_subject(&self.project, &self.id, &ExecutionId::for_step(step))
     }
 
     /// The stored `TaskResult` of `step`, as JSON.
@@ -353,13 +368,15 @@ impl Run {
     }
 
     pub async fn receipt(&self, step: u32) -> Value {
-        let subject = protocol::history_subject(&self.id, &ExecutionId::for_step(step));
+        let subject =
+            protocol::history_subject(&self.project, &self.id, &ExecutionId::for_step(step));
         self.wait(protocol::HISTORY_STREAM, subject).await
     }
 
     /// `name` is the event id after the `<run_id>:` prefix, for example `0:1:task_started`.
     pub async fn event(&self, name: &str) -> Value {
-        let subject = protocol::event_subject(&self.id, &format!("{}:{name}", self.id));
+        let subject =
+            protocol::event_subject(&self.project, &self.id, &format!("{}:{name}", self.id));
         self.wait(protocol::HISTORY_STREAM, subject).await
     }
 

@@ -2,35 +2,64 @@ use serde::{Deserialize, Deserializer, Serialize};
 use std::{fmt, str::FromStr};
 
 pub const MAX_ID_BYTES: usize = 128;
+pub const MAX_PROJECT_ID_BYTES: usize = 64;
 
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum IdError {
     #[error("{kind} must not be empty")]
     Empty { kind: &'static str },
-    #[error("{kind} must not exceed {MAX_ID_BYTES} bytes")]
-    TooLong { kind: &'static str },
-    #[error("{kind} can contain only ASCII letters, digits, \"_\", and \"-\"")]
-    InvalidCharacter { kind: &'static str },
+    #[error("{kind} must not exceed {max} bytes")]
+    TooLong { kind: &'static str, max: usize },
+    #[error("{kind} can contain only {alphabet}")]
+    InvalidCharacter {
+        kind: &'static str,
+        alphabet: &'static str,
+    },
 }
 
-fn validate(kind: &'static str, value: &str) -> Result<(), IdError> {
+struct Rule {
+    max: usize,
+    alphabet: &'static str,
+    allows: fn(char) -> bool,
+}
+
+const ID: Rule = Rule {
+    max: MAX_ID_BYTES,
+    alphabet: "ASCII letters, digits, \"_\", and \"-\"",
+    allows: |character| nanoid::alphabet::SAFE.contains(&character),
+};
+
+/// No `_`, because `_` separates the project from the task in a consumer name.
+const PROJECT_ID: Rule = Rule {
+    max: MAX_PROJECT_ID_BYTES,
+    alphabet: "ASCII letters, digits, and \"-\"",
+    allows: |character| character.is_ascii_alphanumeric() || character == '-',
+};
+
+fn validate(rule: &Rule, kind: &'static str, value: &str) -> Result<(), IdError> {
     if value.is_empty() {
         return Err(IdError::Empty { kind });
     }
-    if value.len() > MAX_ID_BYTES {
-        return Err(IdError::TooLong { kind });
+    if value.len() > rule.max {
+        return Err(IdError::TooLong {
+            kind,
+            max: rule.max,
+        });
     }
-    if !value
-        .chars()
-        .all(|character| nanoid::alphabet::SAFE.contains(&character))
-    {
-        return Err(IdError::InvalidCharacter { kind });
+    if !value.chars().all(rule.allows) {
+        return Err(IdError::InvalidCharacter {
+            kind,
+            alphabet: rule.alphabet,
+        });
     }
     Ok(())
 }
 
 macro_rules! id_type {
     ($name:ident, $kind:literal) => {
+        id_type!($name, $kind, ID);
+    };
+    ($name:ident, $kind:literal, $rule:ident) => {
         #[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize)]
         #[serde(transparent)]
         pub struct $name(String);
@@ -57,7 +86,7 @@ macro_rules! id_type {
             type Err = IdError;
 
             fn from_str(value: &str) -> Result<Self, Self::Err> {
-                validate($kind, value)?;
+                validate(&$rule, $kind, value)?;
                 Ok(Self(value.to_owned()))
             }
         }
@@ -74,7 +103,7 @@ macro_rules! id_type {
             type Error = IdError;
 
             fn try_from(value: String) -> Result<Self, Self::Error> {
-                validate($kind, &value)?;
+                validate(&$rule, $kind, &value)?;
                 Ok(Self(value))
             }
         }
@@ -90,6 +119,7 @@ macro_rules! id_type {
     };
 }
 
+id_type!(ProjectId, "project ID", PROJECT_ID);
 id_type!(RunId, "run ID");
 id_type!(ExecutionId, "execution ID");
 id_type!(TaskId, "task ID");
@@ -142,6 +172,16 @@ mod tests {
         assert!(RunId::try_from("run.1").is_err());
         assert!(RunId::try_from("r".repeat(MAX_ID_BYTES + 1)).is_err());
         assert!(ExecutionId::try_from("step:1").is_err());
+    }
+
+    #[test]
+    fn project_ids_reject_the_consumer_name_separator() {
+        assert!(ProjectId::try_from("billing-eu1").is_ok());
+        assert!(ProjectId::try_from("billing_eu").is_err());
+        assert!(ProjectId::try_from("billing.eu").is_err());
+        assert!(ProjectId::try_from("").is_err());
+        assert!(ProjectId::try_from("p".repeat(MAX_PROJECT_ID_BYTES)).is_ok());
+        assert!(ProjectId::try_from("p".repeat(MAX_PROJECT_ID_BYTES + 1)).is_err());
     }
 
     #[test]

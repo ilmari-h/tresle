@@ -6,7 +6,8 @@ use common::{World, config, connection, serial};
 use serde_json::Value;
 use std::{future::Future, sync::Arc, time::Duration};
 use tresle_worker::{
-    Client, ResultKey, ResultsStore, ResultsStoreError, StreamMode, TaskResult, Worker, protocol,
+    Client, Project, ResultKey, ResultsStore, ResultsStoreError, StreamMode, TaskResult, Worker,
+    protocol,
 };
 
 struct PassthroughResultsStore;
@@ -56,7 +57,7 @@ async fn connect(mode: StreamMode) -> Result<Client, String> {
         stream_mode: Some(mode),
         ..connection()
     };
-    Client::connect(config)
+    Client::connect("streams".parse().unwrap(), config)
         .await
         .map_err(|error| error.to_string())
 }
@@ -134,13 +135,18 @@ async fn a_custom_store_worker_does_not_require_the_results_stream() {
             .clone();
     w.js.delete_stream(protocol::RESULTS_STREAM).await.unwrap();
     let task = w.task("custom-store", |_: Value, _| async { Ok(()) });
-    let mut worker_config = config();
-    worker_config.connection.stream_mode = Some(StreamMode::Require);
+    let required = tresle_worker::ConnectionConfig {
+        stream_mode: Some(StreamMode::Require),
+        ..connection()
+    };
 
-    let result = Worker::new(worker_config, vec![task.registration(1)])
-        .with_result_store(Arc::new(PassthroughResultsStore))
-        .start()
-        .await;
+    let result = Worker::new(
+        config(),
+        vec![Project::new("streams", required, vec![task.registration(1)]).unwrap()],
+    )
+    .with_result_store(Arc::new(PassthroughResultsStore))
+    .start()
+    .await;
     if let Ok(running) = &result {
         running.stop().await.unwrap();
     }

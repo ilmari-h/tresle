@@ -20,11 +20,12 @@ class MemoryResultStore implements ResultStore {
   }
 
   private key(key: ResultKey): string {
-    return `${key.runId}:${key.executionId}`;
+    return `${key.projectId}:${key.runId}:${key.executionId}`;
   }
 }
 
 const servers = process.env.NATS_URL ?? "nats://localhost:4222";
+const project = "examples";
 const resultStore = new MemoryResultStore();
 const double = task({
   id: "typescript-custom-result-store",
@@ -32,12 +33,14 @@ const double = task({
   input: z.object({ value: z.number() }),
   run: ({ value }) => ({ value: value * 2 }),
 });
-const running = await new Worker({ servers, resultStore }, [{ task: double }]).start();
-const client = await createClient({ servers });
+const running = await new Worker({ resultStore }, [
+  { project, connection: { servers }, tasks: [{ task: double }] },
+]).start();
+const client = await createClient({ servers, project });
 
 try {
   const { runId } = await client.trigger(double, { value: 21 });
-  const result = await waitForResult(resultStore, { runId, executionId: "0" });
+  const result = await waitForResult(resultStore, { projectId: project, runId, executionId: "0" });
   if (result.status === "completed") console.log(result.output);
 } finally {
   await client.close();

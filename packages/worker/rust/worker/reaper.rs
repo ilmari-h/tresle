@@ -6,7 +6,7 @@ use super::{
 use crate::{
     error::{ErrorInfo, WorkerError},
     protocol::{self, ADVISORIES_STREAM, IncomingTaskHeaders, REAPER_CONSUMER, TASKS_STREAM},
-    result_store::{ResultKey, TaskOutcome, TaskResult},
+    result_store::{TaskOutcome, TaskResult},
 };
 use async_nats::jetstream::{self, AckKind};
 use serde::Deserialize;
@@ -67,11 +67,14 @@ impl Reaper {
 
             // Load the task message. Skip it when an earlier reap already deleted it.
             if let Ok(stored) = stream.get_raw_message(advisory.stream_seq).await {
-                let (task_id, task_version) = protocol::parse_task_subject(&stored.subject)?;
+                let (project, task_id, task_version) =
+                    protocol::parse_task_subject(&stored.subject)?;
                 let headers = IncomingTaskHeaders::read(Some(&stored.headers))?;
 
                 let execution =
-                    match resolve_execution(engine, &task_id, task_version, headers).await? {
+                    match resolve_execution(engine, &project, &task_id, task_version, headers)
+                        .await?
+                    {
                         ResolveExecution::Ready(execution) => execution,
                         ResolveExecution::Invalid(error) => {
                             return Err(WorkerError::protocol(error));
@@ -99,7 +102,7 @@ impl Reaper {
                 };
 
                 // Store the failed result. If a result already exists, keep it and use it instead.
-                let key = ResultKey::for_step(execution.run_id(), execution.step());
+                let key = execution.result_key();
                 let result = TaskResult {
                     input,
                     outcome: TaskOutcome::Failed {
@@ -124,6 +127,7 @@ impl Reaper {
                             let failed_node_id = execution.node().node_id;
                             append_workflow_terminal(
                                 engine,
+                                execution.project(),
                                 execution.run_id(),
                                 workflow_id,
                                 "workflow_failed",
