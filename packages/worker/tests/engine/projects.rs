@@ -106,6 +106,26 @@ async fn no_task_runs_when_one_project_fails_its_check_in() {
     run.assert_no_result(0, Duration::from_millis(500)).await;
 }
 
+#[tokio::test]
+async fn a_worker_rejects_a_repeated_project() {
+    let w = World::new().await;
+    let project = || {
+        Project::new(
+            &w.project,
+            connection(),
+            vec![tagged(&w.id("echo"), "a").registration(1)],
+        )
+        .unwrap()
+    };
+    let error = Worker::new(config(), vec![project(), project()])
+        .start()
+        .await
+        .err()
+        .expect("the worker does not start")
+        .to_string();
+    assert!(error.contains("duplicate project"), "{error}");
+}
+
 #[test]
 fn a_project_id_cannot_contain_the_consumer_name_separator() {
     assert!(Project::new("billing_eu", connection(), vec![]).is_err());

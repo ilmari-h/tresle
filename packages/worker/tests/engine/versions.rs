@@ -1,7 +1,7 @@
 use crate::common::{Counter, World, counted, ok};
 use serde_json::json;
 use std::time::Duration;
-use tresle_worker::{Project, TaskRef, Worker, protocol};
+use tresle_worker::{Task, TaskError, TaskRef, protocol};
 
 #[tokio::test]
 async fn a_worker_gets_only_the_messages_for_its_task_version() {
@@ -109,27 +109,13 @@ async fn a_workflow_start_rejects_a_first_task_with_a_different_version() {
     assert_eq!(calls.get(), 0);
 }
 
-#[tokio::test]
-async fn a_worker_rejects_version_zero() {
-    let w = World::new().await;
-    let task = w.task_version("zero", 0, ok(|v: i64| v));
-    let error = Worker::new(
-        crate::common::config(),
-        vec![
-            Project::new(
-                &w.project,
-                crate::common::connection(),
-                vec![task.registration(1)],
-            )
-            .unwrap(),
-        ],
-    )
-    .start()
-    .await
-    .err()
-    .expect("version 0 fails");
-    assert!(
-        error.to_string().contains("version must be at least 1"),
-        "{error}"
-    );
+#[test]
+fn a_task_cannot_have_version_zero() {
+    let task = Task::new("zero", 0, (), |(), input: i64, _| async move {
+        Ok::<_, TaskError>(input)
+    });
+    let error = task.err().expect("Task::new rejects version 0").to_string();
+    assert!(error.contains("version must be at least 1"), "{error}");
+    assert!(TaskRef::<i64, i64>::new("zero", 0).is_err());
+    assert!(TaskRef::<i64, i64>::new("one", 1).is_ok());
 }

@@ -374,8 +374,15 @@ fn validate_projects(projects: &[Project]) -> Result<(), WorkerError> {
             "provide at least one task or workflow".into(),
         ));
     }
+    let mut project_ids = HashSet::new();
     let mut seen = HashSet::<(&str, &'static str, &str)>::new();
     for project in projects {
+        if !project_ids.insert(&project.id) {
+            return Err(WorkerError::Registration(format!(
+                "duplicate project \"{}\"",
+                project.id
+            )));
+        }
         for registration in &project.registrations {
             let (kind, id) = match &registration.item {
                 RegistrationItem::Task { task, concurrency } => {

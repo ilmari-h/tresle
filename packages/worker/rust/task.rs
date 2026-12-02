@@ -41,6 +41,7 @@ where
         Fut: Future<Output = Result<O, TaskError>> + Send + 'static,
     {
         let id = TaskId::try_from(id.as_ref())?;
+        check_version(&id, version)?;
         let task_id = id.clone();
         let handler = Arc::new(move |input: serde_json::Value, context: TaskContext| {
             let parsed = serde_json::from_value::<I>(input).map_err(|error| {
@@ -111,6 +112,15 @@ where
     }
 }
 
+fn check_version(id: &TaskId, version: u32) -> Result<(), IdError> {
+    if version == 0 {
+        return Err(IdError::ZeroVersion {
+            task: id.to_string(),
+        });
+    }
+    Ok(())
+}
+
 #[derive(Clone)]
 pub struct TaskRef<I, O> {
     pub(crate) id: TaskId,
@@ -120,8 +130,10 @@ pub struct TaskRef<I, O> {
 
 impl<I, O> TaskRef<I, O> {
     pub fn new(id: impl AsRef<str>, version: u32) -> Result<Self, IdError> {
+        let id = TaskId::try_from(id.as_ref())?;
+        check_version(&id, version)?;
         Ok(Self {
-            id: TaskId::try_from(id.as_ref())?,
+            id,
             version,
             marker: PhantomData,
         })

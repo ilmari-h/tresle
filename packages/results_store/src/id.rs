@@ -15,6 +15,8 @@ pub enum IdError {
         kind: &'static str,
         alphabet: &'static str,
     },
+    #[error("task \"{task}\": version must be at least 1")]
+    ZeroVersion { task: String },
 }
 
 struct Rule {
