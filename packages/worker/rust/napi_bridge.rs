@@ -2,9 +2,10 @@ use crate::{
     ResultKey, ResultsStore, ResultsStoreError, RunId, RunningWorker, TaskId, TaskResult, Worker,
     WorkerConfig, WorkflowId,
     error::TaskError,
+    logging::{self, Line, LineSink},
     model::{Handler, RetryPolicy},
     task::WorkflowStep,
-    worker::{self, LogRecord, LogSink},
+    worker,
 };
 use async_trait::async_trait;
 use napi::{
@@ -14,7 +15,7 @@ use napi::{
 };
 use napi_derive::napi;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
@@ -174,7 +175,7 @@ impl NativeRunningWorker {
 pub async fn start_worker(
     config: Buffer,
     registrations: Buffer,
-    dispatch: AsyncBufferCallback,
+    run_task: AsyncBufferCallback,
     cancel: BufferCallback,
     log: BufferCallback,
     result_store: Option<AsyncBufferCallback>,
@@ -183,14 +184,20 @@ pub async fn start_worker(
         .map_err(|error| napi::Error::from_reason(format!("invalid worker config: {error}")))?;
     let registrations: NativeRegistrations = serde_json::from_slice(&registrations)
         .map_err(|error| napi::Error::from_reason(format!("invalid registrations: {error}")))?;
-    let log_sink: LogSink = Arc::new(move |record: LogRecord| {
+    let log_sink: LineSink = Arc::new(move |line: Line<'_>| {
+        let level = match line.level {
+            tracing::Level::ERROR => "error",
+            tracing::Level::WARN => "warn",
+            _ => "info",
+        };
+        let record = json!({ "level": level, "scope": line.scope, "message": line.message });
         if let Ok(bytes) = serde_json::to_vec(&record) {
             let _ = log.call(Buffer::from(bytes), ThreadsafeFunctionCallMode::NonBlocking);
         }
     });
     let mut native = Vec::with_capacity(registrations.tasks.len() + registrations.workflows.len());
     for task in registrations.tasks {
-        let handler = js_handler(dispatch.clone(), cancel.clone());
+        let handler = js_handler(run_task.clone(), cancel.clone());
         native.push(worker::raw_task(
             task.id,
             task.version,
@@ -205,16 +212,16 @@ pub async fn start_worker(
     }
     let results_store =
         result_store.map(|callback| Arc::new(JsResultsStore { callback }) as Arc<dyn ResultsStore>);
-    let running = Worker::from_parts(config, native, results_store, log_sink)
+    let running = Worker::from_parts(config, native, results_store, logging::dispatch(log_sink))
         .start()
         .await
         .map_err(to_napi_error)?;
     Ok(NativeRunningWorker { inner: running })
 }
 
-fn js_handler(dispatch: AsyncBufferCallback, cancel: BufferCallback) -> Handler {
+fn js_handler(run_task: AsyncBufferCallback, cancel: BufferCallback) -> Handler {
     Arc::new(move |input, context| {
-        let dispatch = dispatch.clone();
+        let run_task = run_task.clone();
         let cancel = cancel.clone();
         Box::pin(async move {
             let invocation_id = INVOCATION_ID.fetch_add(1, Ordering::Relaxed).to_string();
@@ -238,7 +245,7 @@ fn js_handler(dispatch: AsyncBufferCallback, cancel: BufferCallback) -> Handler 
                     ThreadsafeFunctionCallMode::NonBlocking,
                 );
             });
-            let promise = dispatch
+            let promise = run_task
                 .call_async_catch(payload)
                 .await
                 .map_err(|error| TaskError::named("BridgeError", error.to_string(), false))?;

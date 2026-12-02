@@ -59,13 +59,13 @@ pub struct TaskContext {
 
 impl TaskContext {
     pub fn info(&self, message: impl AsRef<str>) {
-        tracing::info!(task_id = %self.task_id, run_id = %self.run_id, "{}", message.as_ref());
+        tracing::info!("{}", message.as_ref());
     }
     pub fn warn(&self, message: impl AsRef<str>) {
-        tracing::warn!(task_id = %self.task_id, run_id = %self.run_id, "{}", message.as_ref());
+        tracing::warn!("{}", message.as_ref());
     }
     pub fn error(&self, message: impl AsRef<str>) {
-        tracing::error!(task_id = %self.task_id, run_id = %self.run_id, "{}", message.as_ref());
+        tracing::error!("{}", message.as_ref());
     }
 }
 

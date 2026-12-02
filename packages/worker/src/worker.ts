@@ -1,7 +1,7 @@
 import type { AnyTask, AnyWorkflow, ResultKey, TaskContext, TaskResult } from "@tresle/tasks";
 import { isNonRetryable, validateInput } from "@tresle/tasks/internal";
 import { createRequire } from "node:module";
-import { consoleLogger, prefixed, type Logger } from "./logger.ts";
+import { consoleLogger, scoped, taskScope, type Logger } from "./logger.ts";
 
 export type Registrable =
   | {
@@ -100,7 +100,7 @@ interface NativeModule {
   startWorker(
     config: Buffer,
     registrations: Buffer,
-    dispatch: (payload: Buffer) => Promise<Buffer>,
+    runTask: (payload: Buffer) => Promise<Buffer>,
     cancel: (invocationId: Buffer) => void,
     log: (record: Buffer) => void,
     resultStore?: (payload: Buffer) => Promise<Buffer>,
@@ -166,7 +166,7 @@ export class Worker {
     }
 
     const controllers = new Map<string, AbortController>();
-    const dispatch = async (payload: Buffer): Promise<Buffer> => {
+    const runTask = async (payload: Buffer): Promise<Buffer> => {
       const invocation = JSON.parse(payload.toString("utf8")) as Invocation;
       const task = tasks.get(invocation.taskId);
       if (!task) {
@@ -181,10 +181,7 @@ export class Worker {
       }
       const controller = new AbortController();
       controllers.set(invocation.invocationId, controller);
-      const log = prefixed(
-        logger,
-        `[${task.id} ${invocation.runId}#${invocation.step} attempt ${invocation.attempt}]`,
-      );
+      const log = scoped(logger, taskScope(task.id, invocation.runId));
       const context: TaskContext = {
         taskId: task.id,
         runId: invocation.runId,
@@ -217,9 +214,10 @@ export class Worker {
     const nativeLog = (payload: Buffer): void => {
       const record = JSON.parse(payload.toString("utf8")) as {
         level: "info" | "warn" | "error";
+        scope: string;
         message: string;
       };
-      logger[record.level](record.message);
+      logger[record.level](`${record.scope} ${record.message}`);
     };
     const nativeResultStore = resultStore
       ? (payload: Buffer) => dispatchResultStore(resultStore, payload)
@@ -227,7 +225,7 @@ export class Worker {
     const running = await loadNative().startWorker(
       Buffer.from(JSON.stringify(normalizeConfig(config))),
       Buffer.from(JSON.stringify({ tasks: nativeTasks, workflows: nativeWorkflows })),
-      dispatch,
+      runTask,
       cancel,
       nativeLog,
       nativeResultStore,

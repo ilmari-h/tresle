@@ -12,6 +12,7 @@ use async_nats::jetstream::{self, AckKind};
 use serde::Deserialize;
 use std::{sync::Arc, time::Duration};
 use tokio::task::JoinHandle;
+use tracing::instrument::WithSubscriber;
 
 const REAPER_MAX_DELIVER: i64 = 20;
 const REAPER_RETRY_DELAY: Duration = Duration::from_secs(5);
@@ -37,15 +38,19 @@ impl Reaper {
         )
         .await?;
         let engine = engine.clone();
-        Ok(tokio::spawn(async move {
-            pull_loop(
-                engine,
-                REAPER_CONSUMER.into(),
-                consumer,
-                |engine, message| async move { Reaper { engine }.reap(message).await },
-            )
-            .await;
-        }))
+        let log_dispatch = engine.log_dispatch.clone();
+        Ok(tokio::spawn(
+            async move {
+                pull_loop(
+                    engine,
+                    REAPER_CONSUMER.into(),
+                    consumer,
+                    |engine, message| async move { Reaper { engine }.reap(message).await },
+                )
+                .await;
+            }
+            .with_subscriber(log_dispatch),
+        ))
     }
 
     // Stores a failed result for a task message that used all its deliveries, then deletes it.
@@ -141,9 +146,7 @@ impl Reaper {
         .await;
 
         if let Err(error) = result {
-            engine.error(format!(
-                "reaper: could not handle advisory, retrying: {error}"
-            ));
+            tracing::error!("reaper: could not handle advisory, retrying: {error}");
             message
                 .ack_with(AckKind::Nak(Some(REAPER_RETRY_DELAY)))
                 .await

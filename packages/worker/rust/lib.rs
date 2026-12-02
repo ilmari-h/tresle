@@ -2,6 +2,7 @@ mod client;
 mod config;
 mod error;
 mod id;
+mod logging;
 mod model;
 mod nats;
 #[doc(hidden)]

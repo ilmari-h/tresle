@@ -2,6 +2,7 @@ use crate::{
     RunId, TaskId, WorkflowId, WorkflowVersion,
     config::WorkerConfig,
     error::{TaskError, WorkerError},
+    logging::default_dispatch,
     model::TaskContext,
     protocol::{self, IncomingTaskHeaders, RunTaskNode, TASKS_STREAM},
     result_store::{NatsResultsStore, ResultKey, ResultsStore, TaskOutcome, TaskResult},
@@ -15,11 +16,16 @@ use async_nats::jetstream::{
 };
 use bytes::Bytes;
 use futures_util::StreamExt;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use tokio::{sync::Mutex, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
+use tracing::{Dispatch, Instrument, error, info, info_span, instrument::WithSubscriber, warn};
 
 use crate::nats::{connect, ensure_streams};
 
@@ -33,28 +39,11 @@ use run_plan::RunPlan;
 
 const PULL_EXPIRES: Duration = Duration::from_secs(2);
 
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct LogRecord {
-    pub level: &'static str,
-    pub message: String,
-}
-
-pub(crate) type LogSink = Arc<dyn Fn(LogRecord) + Send + Sync>;
-
-fn tracing_sink() -> LogSink {
-    Arc::new(|record| match record.level {
-        "warn" => tracing::warn!("{}", record.message),
-        "error" => tracing::error!("{}", record.message),
-        _ => tracing::info!("{}", record.message),
-    })
-}
-
 pub struct Worker {
     config: WorkerConfig,
     registrations: Vec<Registration>,
     results_store: Option<Arc<dyn ResultsStore>>,
-    log: LogSink,
+    log_dispatch: Option<Dispatch>,
 }
 
 impl Worker {
@@ -63,7 +52,7 @@ impl Worker {
             config,
             registrations,
             results_store: None,
-            log: tracing_sink(),
+            log_dispatch: None,
         }
     }
 
@@ -77,20 +66,31 @@ impl Worker {
         config: WorkerConfig,
         registrations: Vec<Registration>,
         results_store: Option<Arc<dyn ResultsStore>>,
-        log: LogSink,
+        log_dispatch: Dispatch,
     ) -> Self {
         Self {
             config,
             registrations,
             results_store,
-            log,
+            log_dispatch: Some(log_dispatch),
         }
     }
 
     pub async fn start(self) -> Result<RunningWorker, WorkerError> {
+        let log_dispatch = self.log_dispatch.clone().unwrap_or_else(default_dispatch);
+        self.start_inner(log_dispatch.clone())
+            .with_subscriber(log_dispatch)
+            .await
+    }
+
+    async fn start_inner(self, log_dispatch: Dispatch) -> Result<RunningWorker, WorkerError> {
         // Reject a bad config or registration list before connecting.
         self.config.validate().map_err(WorkerError::Config)?;
         validate_registrations(&self.registrations)?;
+        info!(
+            "worker starting: {}",
+            self.config.connection.servers.join(", ")
+        );
 
         // Split the registrations into tasks to consume and workflows to register.
         let mut task_registrations = Vec::new();
@@ -140,19 +140,19 @@ impl Worker {
             workflow_registry,
             config: self.config,
             stop: CancellationToken::new(),
-            log: self.log,
+            log_dispatch,
         });
 
         // Start the reaper. It fails task messages that use all their deliveries.
         let mut loops = Vec::new();
         loops.push(Reaper::start(&engine).await?);
 
-        // Collect the workflow and task names for the startup log line.
-        let mut summary = workflows
-            .iter()
-            .map(|definition| format!("workflow:{}@{}", definition.workflow_id, definition.version))
-            .collect::<Vec<_>>();
-        summary.sort();
+        for definition in &workflows {
+            info!(
+                "registered workflow {}@{}",
+                definition.workflow_id, definition.version
+            );
+        }
 
         // Create or update each task's shared consumer, then start its pull loops.
         for (task, concurrency) in task_registrations {
@@ -165,7 +165,10 @@ impl Worker {
                 task.retry.max_attempts as i64,
             )
             .await?;
-            summary.push(format!("task:{}@v{} x{concurrency}", task.id, task.version));
+            info!(
+                "registered task {}@v{} (concurrency {concurrency})",
+                task.id, task.version
+            );
 
             // Start one loop per concurrency slot. Each loop runs one message at a time.
             for _ in 0..concurrency {
@@ -173,18 +176,22 @@ impl Worker {
                 let task = task.clone();
                 let consumer = consumer.clone();
                 let name = name.clone();
-                loops.push(tokio::spawn(async move {
-                    pull_loop(engine, name, consumer, move |engine, message| {
-                        let task = task.clone();
-                        async move { execute_task(engine, task, message).await }
-                    })
-                    .await;
-                }));
+                let log_dispatch = engine.log_dispatch.clone();
+                loops.push(tokio::spawn(
+                    async move {
+                        pull_loop(engine, name, consumer, move |engine, message| {
+                            let task = task.clone();
+                            async move { execute_task(engine, task, message).await }
+                        })
+                        .await;
+                    }
+                    .with_subscriber(log_dispatch),
+                ));
             }
         }
 
-        // Log the registrations and return a handle that stops all loops.
-        engine.info(format!("tresle worker started: {}", summary.join(", ")));
+        // Return a handle that stops all loops.
+        info!("worker ready");
         Ok(RunningWorker {
             inner: Arc::new(RunningWorkerInner {
                 engine,
@@ -206,13 +213,17 @@ struct RunningWorkerInner {
 
 impl RunningWorker {
     pub async fn stop(&self) -> Result<(), WorkerError> {
+        let log_dispatch = self.inner.engine.log_dispatch.clone();
+        self.stop_loops().with_subscriber(log_dispatch).await
+    }
+
+    async fn stop_loops(&self) -> Result<(), WorkerError> {
         self.inner.engine.stop.cancel();
         if let Some(loops) = self.inner.loops.lock().await.take() {
+            info!("worker stopping");
             for result in futures_util::future::join_all(loops).await {
                 if let Err(error) = result {
-                    self.inner
-                        .engine
-                        .error(format!("worker loop failed: {error}"));
+                    error!("worker loop failed: {error}");
                 }
             }
             self.inner
@@ -221,6 +232,7 @@ impl RunningWorker {
                 .drain()
                 .await
                 .map_err(WorkerError::nats)?;
+            info!("worker stopped");
         }
         Ok(())
     }
@@ -234,22 +246,7 @@ struct Engine {
     workflow_registry: NatsWorkflowRegistry,
     config: WorkerConfig,
     stop: CancellationToken,
-    log: LogSink,
-}
-
-impl Engine {
-    fn log(&self, level: &'static str, message: String) {
-        (self.log)(LogRecord { level, message });
-    }
-    fn info(&self, message: String) {
-        self.log("info", message);
-    }
-    fn warn(&self, message: String) {
-        self.log("warn", message);
-    }
-    fn error(&self, message: String) {
-        self.log("error", message);
-    }
+    log_dispatch: Dispatch,
 }
 
 fn validate_registrations(registrations: &[Registration]) -> Result<(), WorkerError> {
@@ -373,10 +370,10 @@ where
                 }
                 failures += 1;
                 let delay = engine.config.pull_backoff.delay(failures);
-                engine.warn(format!(
+                warn!(
                     "pull from {name} failed ({failures} in a row), retrying in {}ms: {error}",
                     delay.as_millis()
-                ));
+                );
                 tokio::select! { _ = engine.stop.cancelled() => return, _ = tokio::time::sleep(delay) => {} }
                 continue;
             }
@@ -390,9 +387,7 @@ where
             .map(|info| info.stream_sequence)
             .unwrap_or_default();
         if let Err(error) = handle(engine.clone(), message).await_result().await {
-            engine.error(format!(
-                "handler for {subject} seq {sequence} threw: {error}"
-            ));
+            error!("handler for {subject} seq {sequence} threw: {error}");
         }
     }
 }
@@ -580,7 +575,7 @@ async fn execute_task(
     let headers = match IncomingTaskHeaders::read(message.headers.as_ref()) {
         Ok(headers) => headers,
         Err(error) => {
-            engine.error(format!("dropping message {}: {error}", message.subject));
+            error!("dropping message {}: {error}", message.subject);
             message
                 .ack_with(AckKind::Term)
                 .await
@@ -591,7 +586,7 @@ async fn execute_task(
     let execution = match resolve_execution(&engine, &task.id, task.version, headers).await? {
         ResolveExecution::Ready(execution) => execution,
         ResolveExecution::Invalid(error) => {
-            engine.error(format!("dropping message {}: {error}", message.subject));
+            error!("dropping message {}: {error}", message.subject);
             message
                 .ack_with(AckKind::Term)
                 .await
@@ -600,13 +595,20 @@ async fn execute_task(
         }
     };
     let attempt = message.info().map_err(WorkerError::nats)?.delivered as u32;
-    let prefix = format!(
-        "[{} {}#{} attempt {}]",
-        task.id,
-        execution.run_id(),
-        execution.step(),
-        attempt
-    );
+    let span = info_span!("task", task_id = %task.id, run_id = %execution.run_id());
+    run_task(engine, task, message, execution, attempt)
+        .instrument(span)
+        .await
+}
+
+async fn run_task(
+    engine: Arc<Engine>,
+    task: crate::task::ErasedTask,
+    message: jetstream::Message,
+    execution: TaskExecution,
+    attempt: u32,
+) -> Result<(), WorkerError> {
+    let max_attempts = task.retry.max_attempts;
 
     // Standalone tasks and workflow starts use payload input.
     // Workflow continuations load input from the predecessor result below.
@@ -648,12 +650,6 @@ async fn execute_task(
             }),
         )
         .await?;
-        if attempt == 1 {
-            engine.info(format!(
-                "[workflow {workflow_id} {}] started",
-                execution.run_id()
-            ));
-        }
     }
 
     let input = match initial_input {
@@ -670,7 +666,7 @@ async fn execute_task(
         {
             PredecessorOutput::Ready(output) => output,
             PredecessorOutput::Pending(reason) => {
-                engine.warn(format!("{prefix} waiting: {reason}"));
+                warn!("waiting: {reason}");
                 heartbeat.stop().await;
                 message
                     .ack_with(AckKind::Nak(Some(Duration::from_secs(1))))
@@ -679,7 +675,7 @@ async fn execute_task(
                 return Ok(());
             }
             PredecessorOutput::Invalid(reason) => {
-                engine.error(format!("dropping message {}: {reason}", message.subject));
+                error!("dropping message {}: {reason}", message.subject);
                 heartbeat.stop().await;
                 message
                     .ack_with(AckKind::Term)
@@ -695,12 +691,12 @@ async fn execute_task(
     let result_key = ResultKey::for_step(execution.run_id(), execution.step());
     if let Some(existing) = find_or_repair_committed_result(&engine, &result_key).await? {
         if existing.node.as_ref() != Some(&execution.node()) {
-            engine.error(format!(
+            error!(
                 "dropping message {}: run \"{}\" step {} already has a result for a different task or workflow",
                 message.subject,
                 execution.run_id(),
                 execution.step()
-            ));
+            );
             heartbeat.stop().await;
             message
                 .ack_with(AckKind::Term)
@@ -712,7 +708,7 @@ async fn execute_task(
             TaskOutcome::Completed { .. } => "completed",
             TaskOutcome::Failed { .. } => "failed",
         };
-        engine.info(format!("{prefix} already {status}, skipping"));
+        info!("already {status}, skipping");
         if matches!(existing.outcome, TaskOutcome::Completed { .. }) {
             enqueue_next(&engine, &execution).await?;
         }
@@ -722,6 +718,12 @@ async fn execute_task(
     }
 
     // Record the attempt (task start) and build the context before task execution.
+    match execution.workflow_id() {
+        Some(workflow_id) => {
+            info!("started (attempt {attempt}/{max_attempts}, workflow {workflow_id})")
+        }
+        None => info!("started (attempt {attempt}/{max_attempts})"),
+    }
     append_task_event(
         &engine,
         &execution,
@@ -743,6 +745,7 @@ async fn execute_task(
 
     // Start task execution.
     // The erased handler validates input before it calls user task code.
+    let started_at = Instant::now();
     let work = (task.handler)(input, context);
     let result = if let Some(timeout_ms) = task.timeout_ms {
         tokio::select! {
@@ -768,6 +771,7 @@ async fn execute_task(
                 node,
             };
             let stored = commit_result(&engine, &result_key, result).await?;
+            info!("completed in {}ms", started_at.elapsed().as_millis());
             if matches!(stored.outcome, TaskOutcome::Completed { .. }) {
                 enqueue_next(&engine, &execution).await?;
             }
@@ -778,10 +782,12 @@ async fn execute_task(
             if !error.non_retryable && attempt < task.retry.max_attempts {
                 // Keep retryable failures out of the result store because a later attempt can succeed.
                 let delay = Duration::from_millis(task.retry.delay_ms(attempt));
-                engine.warn(format!(
-                    "{prefix} failed, retrying in {}ms: {error}",
-                    delay.as_millis()
-                ));
+                warn!(
+                    "failed (attempt {attempt}/{max_attempts}), retrying in {}ms: {}: {}",
+                    delay.as_millis(),
+                    error.info.name,
+                    error.info.message
+                );
                 append_task_event(&engine, &execution, attempt, "task_retrying", None).await?;
                 heartbeat.stop().await;
                 message
@@ -790,7 +796,15 @@ async fn execute_task(
                     .map_err(WorkerError::nats)?;
             } else {
                 // Store the terminal failure and receipt before the workflow stops.
-                engine.error(format!("{prefix} failed: {error}"));
+                let reason = if error.non_retryable {
+                    "non-retryable"
+                } else {
+                    "attempts exhausted"
+                };
+                error!(
+                    "failed (attempt {attempt}/{max_attempts}, {reason}): {}: {}",
+                    error.info.name, error.info.message
+                );
                 let node = Some(execution.node());
                 let result = TaskResult {
                     input: result_input,
