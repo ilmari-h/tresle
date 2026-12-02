@@ -195,12 +195,7 @@ async fn connect_project(
         log_dispatch,
     });
     let checked = async {
-        ensure_streams(
-            &engine.context,
-            connection.stream_mode(),
-            project.results_store.is_none(),
-        )
-        .await?;
+        ensure_streams(&engine.context, connection.stream_mode()).await?;
         if !skip_check_in {
             tresle_results_store::checkin::check_in(
                 &engine.client,

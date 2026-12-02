@@ -1,10 +1,10 @@
 mod common;
 
 use async_nats::jetstream::{self, stream};
-use common::{MemoryResultsStore, World, config, connection, serial};
+use common::{World, connection, serial};
 use serde_json::Value;
-use std::{future::Future, sync::Arc, time::Duration};
-use tresle_worker::{Client, Project, ProjectId, StreamMode, Worker, protocol};
+use std::{future::Future, time::Duration};
+use tresle_worker::{Client, StreamMode, protocol};
 
 /// Runs `body` with a changed history stream, and restores the stream also when `body` panics.
 async fn with_history_config<Fut>(
@@ -99,44 +99,6 @@ async fn a_missing_stream_is_created_only_in_create_mode() {
             protocol::TASKS_STREAM
         )]
     );
-}
-
-#[tokio::test]
-async fn a_custom_store_worker_does_not_require_the_results_stream() {
-    let _serial = serial().await;
-    let w = World::new().await;
-    let original =
-        w.js.get_stream(protocol::RESULTS_STREAM)
-            .await
-            .unwrap()
-            .cached_info()
-            .config
-            .clone();
-    w.js.delete_stream(protocol::RESULTS_STREAM).await.unwrap();
-    let task = w.task("custom-store", |_: Value, _| async { Ok(()) });
-    let required = tresle_worker::ConnectionConfig {
-        stream_mode: Some(StreamMode::Require),
-        ..connection()
-    };
-
-    let store = Arc::new(MemoryResultsStore::default());
-    let project = ProjectId::try_from("streams").unwrap();
-    w.serve(&project, Some(store.clone())).await;
-    let result = Worker::new(
-        config(),
-        vec![
-            Project::new(&project, required, vec![task.registration(1)])
-                .unwrap()
-                .with_result_store(store),
-        ],
-    )
-    .start()
-    .await;
-    if let Ok(running) = &result {
-        running.stop().await.unwrap();
-    }
-    w.js.create_stream(original).await.unwrap();
-    result.expect("start a custom-store worker without TRESLE_RESULTS");
 }
 
 #[tokio::test]

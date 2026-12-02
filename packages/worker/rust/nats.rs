@@ -48,7 +48,6 @@ pub(crate) async fn connect(config: &ConnectionConfig) -> Result<async_nats::Cli
 pub(crate) async fn ensure_streams(
     context: &jetstream::Context,
     mode: StreamMode,
-    include_results: bool,
 ) -> Result<(), WorkerError> {
     let configs = [
         StreamConfig {
@@ -94,9 +93,6 @@ pub(crate) async fn ensure_streams(
         },
     ];
     for config in configs {
-        if !include_results && config.name == RESULTS_STREAM {
-            continue;
-        }
         let stream = match context.get_stream(&config.name).await {
             Ok(stream) => stream,
             Err(_error) if matches!(mode, StreamMode::Create) => context
