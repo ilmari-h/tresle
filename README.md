@@ -240,6 +240,8 @@ When a worker starts, each of its projects checks in with the server over the NA
 | `GET /api/runs?limit&cursor` | Workflow runs of all projects, newest first |
 | `GET /api/runs/{projectId}/{runId}` | One run with its tasks and workflows |
 | `GET /api/runs/{projectId}/{runId}/status` | The same run, with durations |
+| `GET /api/workers` | Live workers, with their projects, tasks, workflow versions, host, and uptime |
+| `GET /api/projects` | Projects, with their task queues, workflow versions, and number of live workers |
 
 ## JetStream layout
 
@@ -250,6 +252,7 @@ When a worker starts, each of its projects checks in with the server over the NA
 | Stream `TRESLE_RESULTS` | Complete task inputs and outputs or failure reasons. |
 | Stream `TRESLE_WORKFLOWS` | One immutable entry for each registered workflow version. |
 | Stream `TRESLE_ADVISORIES` | Work queue. Stores the `MAX_DELIVERIES` advisories of `TRESLE_TASKS`. |
+| Key-value bucket `TRESLE_WORKERS` | One presence entry for each live worker and project. A worker writes it every 10 seconds and deletes it when it stops. |
 | Consumer `<project>_task_<id>_v<version>` | One durable pull consumer for each registered task version in a project. |
 | Consumer `<project>_reap_<id>_v<version>` on `TRESLE_ADVISORIES` | One for each task consumer. Fails the messages of that task that use all their deliveries. |
 
@@ -276,6 +279,7 @@ nats stream add TRESLE_WORKFLOWS --subjects 'tresle.workflow.>' \
   --retention limits --storage file --replicas 3 --defaults
 nats stream add TRESLE_ADVISORIES --subjects '$JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES.TRESLE_TASKS.*' \
   --retention work --storage file --replicas 3 --max-age 7d --defaults
+nats kv add TRESLE_WORKERS --history 1 --ttl 30s --storage file --replicas 3
 ```
 
 Required: the names, the subjects, and the retention. You can tune the other values:
@@ -286,6 +290,7 @@ Required: the names, the subjects, and the retention. You can tune the other val
 - Do not set `--max-age` on `TRESLE_WORKFLOWS`. A run fails when its workflow entry is missing.
 - Keep result retention longer than history retention. A receipt must not outlive its result.
 - `--max-age` on `TRESLE_ADVISORIES` sets how long an advisory waits for a worker.
+- `--ttl` on `TRESLE_WORKERS` sets how long a crashed worker stays in `GET /api/workers`. Keep it longer than 10 seconds.
 
 The consumers belong to tresle. The worker creates and updates them, and they use the replicas of their stream.
 

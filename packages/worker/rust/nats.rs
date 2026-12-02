@@ -2,11 +2,12 @@ use crate::{
     config::{AuthConfig, ConnectionConfig, StreamMode},
     error::WorkerError,
     protocol::{
-        self, ADVISORIES_STREAM, HISTORY_STREAM, RESULTS_STREAM, TASKS_STREAM, WORKFLOWS_STREAM,
+        self, ADVISORIES_STREAM, HISTORY_STREAM, PRESENCE_MAX_AGE, RESULTS_STREAM, TASKS_STREAM,
+        WORKERS_BUCKET, WORKFLOWS_STREAM,
     },
 };
 use async_nats::jetstream::{
-    self,
+    self, kv,
     stream::{Config as StreamConfig, RetentionPolicy, StorageType},
 };
 use std::time::Duration;
@@ -117,6 +118,23 @@ pub(crate) async fn ensure_streams(
                 config.name
             )));
         }
+    }
+    if context.get_key_value(WORKERS_BUCKET).await.is_err() {
+        if !matches!(mode, StreamMode::Create) {
+            return Err(WorkerError::Config(format!(
+                "key-value bucket {WORKERS_BUCKET} does not exist. Create it on the NATS server before you start tresle. To create it automatically in local development, set NODE_ENV=development."
+            )));
+        }
+        context
+            .create_key_value(kv::Config {
+                bucket: WORKERS_BUCKET.into(),
+                history: 1,
+                max_age: PRESENCE_MAX_AGE,
+                storage: StorageType::File,
+                ..Default::default()
+            })
+            .await
+            .map_err(WorkerError::nats)?;
     }
     Ok(())
 }

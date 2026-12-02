@@ -28,3 +28,6 @@ tracing.workspace = true
 tracing-subscriber = { workspace = true, features = ["fmt"] }
 tresle-results-store = { path = "../../packages/results_store" }
 tresle-worker = { path = "../../packages/worker" }
+
+[dev-dependencies]
+nanoid.workspace = true

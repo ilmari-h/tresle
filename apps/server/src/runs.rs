@@ -527,7 +527,7 @@ pub fn add_duration(mut run: RunDetail, now_ms: i64) -> RunDetail {
     run
 }
 
-fn duration_ms(started_at: &str, finished_at: Option<&str>, now_ms: i64) -> u64 {
+pub(crate) fn duration_ms(started_at: &str, finished_at: Option<&str>, now_ms: i64) -> u64 {
     let end = finished_at.and_then(millis).unwrap_or(now_ms);
     let start = millis(started_at).unwrap_or(end);
     end.saturating_sub(start).max(0) as u64

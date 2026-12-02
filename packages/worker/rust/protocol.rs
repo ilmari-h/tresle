@@ -16,6 +16,48 @@ pub const HEADER_WORKFLOW_ID: &str = "Tresle-Workflow";
 pub const HEADER_WORKFLOW_START: &str = "Tresle-Workflow-Start";
 pub const HEADER_WORKFLOW_VERSION: &str = "Tresle-Workflow-Version";
 
+/// A KV bucket. Each live worker keeps one entry for each of its projects.
+pub const WORKERS_BUCKET: &str = "TRESLE_WORKERS";
+pub const PRESENCE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
+/// The `max_age` of `WORKERS_BUCKET`. NATS deletes the entry of a worker that stops its writes.
+pub const PRESENCE_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(30);
+
+pub fn presence_key(project: &ProjectId, worker_id: &str) -> String {
+    format!("{project}.{worker_id}")
+}
+
+#[derive(Clone, Debug, serde::Deserialize, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkerPresence {
+    pub worker_id: String,
+    pub project_id: ProjectId,
+    /// `rust` or `typescript`.
+    pub sdk: String,
+    pub host: Option<String>,
+    pub pid: u32,
+    /// RFC 3339.
+    pub started_at: String,
+    /// RFC 3339.
+    pub updated_at: String,
+    pub tasks: Vec<PresenceTask>,
+    pub workflows: Vec<PresenceWorkflow>,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PresenceTask {
+    pub task_id: TaskId,
+    pub version: u32,
+    pub concurrency: usize,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PresenceWorkflow {
+    pub workflow_id: WorkflowId,
+    pub version: WorkflowVersion,
+}
+
 pub fn task_subject(project: &ProjectId, id: &TaskId, version: u32) -> String {
     format!("tresle.task.{project}.{id}.{version}")
 }

@@ -30,6 +30,7 @@ use tresle_results_store::{NatsResultsStore, ResultKey, ResultsStore, TaskOutcom
 use crate::nats::{connect, ensure_streams};
 
 mod history;
+mod presence;
 mod reaper;
 mod run_plan;
 
@@ -44,6 +45,8 @@ pub struct Worker {
     projects: Vec<Project>,
     log_dispatch: Option<Dispatch>,
     skip_check_in: bool,
+    /// The SDK name in the presence record.
+    sdk: &'static str,
 }
 
 impl Worker {
@@ -53,6 +56,7 @@ impl Worker {
             projects,
             log_dispatch: None,
             skip_check_in: false,
+            sdk: "rust",
         }
     }
 
@@ -68,6 +72,7 @@ impl Worker {
             projects,
             log_dispatch: Some(log_dispatch),
             skip_check_in,
+            sdk: "typescript",
         }
     }
 
@@ -90,6 +95,7 @@ impl Worker {
 
         let stop = CancellationToken::new();
         let skip_check_in = self.skip_check_in;
+        let identity = presence::WorkerIdentity::new(self.sdk);
 
         // Connect, check the streams, and check in for all projects. No poller starts before all pass.
         let connected = futures_util::future::join_all(self.projects.into_iter().map(|project| {
@@ -125,6 +131,7 @@ impl Worker {
 
         // Register the workflows and create all consumers before any poller starts.
         let mut consumers = Vec::new();
+        let mut presences = Vec::new();
         for (engine, project) in projects {
             let mut tasks = Vec::new();
             let mut workflows = Vec::new();
@@ -138,6 +145,10 @@ impl Worker {
                     }
                 }
             }
+            presences.push((
+                engine.clone(),
+                identity.record(&project.id, &tasks, &workflows),
+            ));
             let created = async {
                 register_workflows(&engine, &project.id, workflows).await?;
                 create_consumers(&engine, &project.id, tasks).await
@@ -152,7 +163,13 @@ impl Worker {
             }
         }
 
-        let pollers = consumers.into_iter().flat_map(spawn_pollers).collect();
+        let mut pollers: Vec<_> = consumers.into_iter().flat_map(spawn_pollers).collect();
+        // `pollers` also holds the presence writers, so `stop` waits until they delete their records.
+        pollers.extend(
+            presences
+                .into_iter()
+                .map(|(engine, record)| presence::spawn_writer(engine, record)),
+        );
         info!("worker ready");
         Ok(RunningWorker {
             inner: Arc::new(RunningWorkerInner {
@@ -322,6 +339,7 @@ struct RunningWorkerInner {
     engines: Vec<Arc<Engine>>,
     stop: CancellationToken,
     log_dispatch: Dispatch,
+    /// The task pollers, the reaper pollers, and the presence writers.
     pollers: Mutex<Option<Vec<JoinHandle<()>>>>,
 }
 

@@ -1,9 +1,12 @@
 mod history;
 mod http;
+mod presence;
+mod projects;
 mod routes;
 mod run_detail;
 mod run_list;
 mod runs;
+mod workers;
 
 use async_nats::jetstream;
 use std::{collections::HashMap, sync::Arc};
@@ -16,9 +19,11 @@ use tresle_results_store::{
 };
 use tresle_worker::{ConnectionConfig, WorkerError};
 
+pub use projects::{ProjectListResponse, ProjectView, TaskQueueView, WorkflowVersionsView};
 pub use runs::{
     RunDetail, RunListResponse, RunStatus, RunSummary, TaskStatus, TaskView, WorkflowView,
 };
+pub use workers::{WorkerListResponse, WorkerProjectView, WorkerView};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ServerError {
