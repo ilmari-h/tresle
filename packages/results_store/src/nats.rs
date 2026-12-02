@@ -1,5 +1,6 @@
-use super::{ResultKey, ResultsStore, ResultsStoreError, TaskResult};
-use crate::protocol::{self, RESULTS_STREAM};
+use crate::{
+    RESULTS_STREAM, ResultKey, ResultsStore, ResultsStoreError, TaskResult, result_subject,
+};
 use async_nats::jetstream::{self, message::PublishMessage, stream::LastRawMessageErrorKind};
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -15,7 +16,7 @@ impl NatsResultsStore {
     }
 
     fn subject(&self, key: &ResultKey) -> String {
-        protocol::result_subject(&key.project_id, &key.run_id, &key.execution_id)
+        result_subject(&key.project_id, &key.run_id, &key.execution_id)
     }
 
     // A publish error can occur after NATS stores the result. Read the key to find the winning result.
@@ -71,5 +72,19 @@ impl ResultsStore for NatsResultsStore {
             Ok(_) => Ok(result),
             Err(error) => self.resolve_put_error(key, error).await,
         }
+    }
+
+    async fn delete(&self, key: &ResultKey) -> Result<(), ResultsStoreError> {
+        let stream = self
+            .context
+            .get_stream(RESULTS_STREAM)
+            .await
+            .map_err(|error| ResultsStoreError::Backend(error.to_string()))?;
+        stream
+            .purge()
+            .filter(self.subject(key))
+            .await
+            .map_err(|error| ResultsStoreError::Backend(error.to_string()))?;
+        Ok(())
     }
 }

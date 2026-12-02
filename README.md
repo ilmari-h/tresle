@@ -212,6 +212,35 @@ new Worker({}, [
 ]);
 ```
 
+## Server
+
+`apps/server` holds the list of projects and the result store of each project. It also serves the run API. Start it with a config file:
+
+```toml
+listen = "0.0.0.0:3000"
+
+[[projects]]
+id = "billing"
+
+[projects.connection]
+servers = ["nats://localhost:4222"]
+auth = { type = "credentials", path = "billing.creds" }
+```
+
+```sh
+cargo run -p tresle-server -- server.toml
+```
+
+The binary uses the NATS result store for each project. For a different store, use the `tresle-server` library with your own `main` and give each project its store with `Server::builder().project(id, connection, store)`.
+
+When a worker starts, each of its projects checks in with the server over the NATS connection of that project. The worker stops if no server serves the project, or if the worker and the server do not read and write the same result store.
+
+| Route | Response |
+|---|---|
+| `GET /api/runs?limit&cursor` | Workflow runs of all projects, newest first |
+| `GET /api/runs/{projectId}/{runId}` | One run with its tasks and workflows |
+| `GET /api/runs/{projectId}/{runId}/status` | The same run, with durations |
+
 ## JetStream layout
 
 | Object | Use |
@@ -222,7 +251,7 @@ new Worker({}, [
 | Stream `TRESLE_WORKFLOWS` | One immutable entry for each registered workflow version. |
 | Stream `TRESLE_ADVISORIES` | Work queue. Stores the `MAX_DELIVERIES` advisories of `TRESLE_TASKS`. |
 | Consumer `<project>_task_<id>_v<version>` | One durable pull consumer for each registered task version in a project. |
-| Consumer `reaper` on `TRESLE_ADVISORIES` | Shared by all workers. |
+| Consumer `<project>_reap_<id>_v<version>` on `TRESLE_ADVISORIES` | One for each task consumer. Fails the messages of that task that use all their deliveries. |
 
 The default result store uses `TRESLE_RESULTS`.
 

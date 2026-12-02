@@ -397,18 +397,20 @@ async fn run_stress(composition: Composition) {
     );
 
     for name in ["add", "double", "finish"] {
-        let consumer = protocol::task_consumer(&s.w.project, &s.w.id(name).parse().unwrap(), 1);
+        let id = s.w.id(name).parse().unwrap();
+        let consumer = protocol::task_consumer(&s.w.project, &id, 1);
         assert_eq!(
             s.w.pending(protocol::TASKS_STREAM, &consumer).await,
             0,
             "{consumer}"
         );
+        let reaper = protocol::reaper_consumer(&s.w.project, &id, 1);
+        assert_eq!(
+            s.w.pending(protocol::ADVISORIES_STREAM, &reaper).await,
+            0,
+            "{reaper}"
+        );
     }
-    assert_eq!(
-        s.w.pending(protocol::ADVISORIES_STREAM, protocol::REAPER_CONSUMER)
-            .await,
-        0
-    );
     println!(
         "stress: {RUNS} runs, {taken_over} tasks taken over after a stop, {extra} tasks run more than once"
     );

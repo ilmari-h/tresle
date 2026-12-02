@@ -1,18 +1,18 @@
 use super::{
     Engine, PredecessorOutput, ResolveExecution, TaskInputEnvelope, append_workflow_terminal,
-    commit_result, enqueue_next, load_predecessor_output, now, pull_loop, resolve_execution,
+    commit_result, enqueue_next, load_predecessor_output, now, resolve_execution, run_poller,
     upsert_consumer,
 };
 use crate::{
     error::{ErrorInfo, WorkerError},
-    protocol::{self, ADVISORIES_STREAM, IncomingTaskHeaders, REAPER_CONSUMER, TASKS_STREAM},
-    result_store::{TaskOutcome, TaskResult},
+    protocol::{self, ADVISORIES_STREAM, IncomingTaskHeaders, TASKS_STREAM},
 };
 use async_nats::jetstream::{self, AckKind};
 use serde::Deserialize;
 use std::{sync::Arc, time::Duration};
 use tokio::task::JoinHandle;
 use tracing::instrument::WithSubscriber;
+use tresle_results_store::{TaskOutcome, TaskResult};
 
 const REAPER_MAX_DELIVER: i64 = 20;
 const REAPER_RETRY_DELAY: Duration = Duration::from_secs(5);
@@ -28,12 +28,16 @@ pub(super) struct Reaper {
 }
 
 impl Reaper {
-    pub(super) async fn start(engine: &Arc<Engine>) -> Result<JoinHandle<()>, WorkerError> {
+    pub(super) async fn start(
+        engine: &Arc<Engine>,
+        name: String,
+        task_consumer: &str,
+    ) -> Result<JoinHandle<()>, WorkerError> {
         let consumer = upsert_consumer(
             engine,
             ADVISORIES_STREAM,
-            REAPER_CONSUMER,
-            None,
+            &name,
+            Some(protocol::max_deliveries_advisory(task_consumer)),
             REAPER_MAX_DELIVER,
         )
         .await?;
@@ -41,12 +45,9 @@ impl Reaper {
         let log_dispatch = engine.log_dispatch.clone();
         Ok(tokio::spawn(
             async move {
-                pull_loop(
-                    engine,
-                    REAPER_CONSUMER.into(),
-                    consumer,
-                    |engine, message| async move { Reaper { engine }.reap(message).await },
-                )
+                run_poller(engine, name, consumer, |engine, message| async move {
+                    Reaper { engine }.reap(message).await
+                })
                 .await;
             }
             .with_subscriber(log_dispatch),

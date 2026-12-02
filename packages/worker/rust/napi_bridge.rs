@@ -32,6 +32,9 @@ static INVOCATION_ID: AtomicU64 = AtomicU64::new(1);
 struct NativeProject {
     project: ProjectId,
     connection: ConnectionConfig,
+    /// The JS worker has a result store for this project.
+    #[serde(default)]
+    custom_result_store: bool,
     tasks: Vec<NativeTask>,
     workflows: Vec<NativeWorkflow>,
 }
@@ -88,6 +91,7 @@ struct BridgeError {
 enum ResultStoreRequest {
     Get { key: ResultKey },
     PutIfAbsent { key: ResultKey, result: TaskResult },
+    Delete { key: ResultKey },
 }
 
 #[derive(Deserialize)]
@@ -160,6 +164,11 @@ impl ResultsStore for JsResultsStore {
         })
         .await
     }
+
+    async fn delete(&self, key: &ResultKey) -> Result<(), ResultsStoreError> {
+        self.call(ResultStoreRequest::Delete { key: key.clone() })
+            .await
+    }
 }
 
 #[napi]
@@ -183,6 +192,7 @@ pub async fn start_worker(
     cancel: BufferCallback,
     log: BufferCallback,
     result_store: Option<AsyncBufferCallback>,
+    skip_check_in: bool,
 ) -> napi::Result<NativeRunningWorker> {
     let config: WorkerConfig = serde_json::from_slice(&config)
         .map_err(|error| napi::Error::from_reason(format!("invalid worker config: {error}")))?;
@@ -215,15 +225,26 @@ pub async fn start_worker(
         for workflow in native.workflows {
             entries.push(worker::raw_workflow(workflow.id, workflow.steps));
         }
+        let results_store = match (&result_store, native.custom_result_store) {
+            (Some(callback), true) => Some(Arc::new(JsResultsStore {
+                callback: callback.clone(),
+            }) as Arc<dyn ResultsStore>),
+            (None, true) => {
+                return Err(napi::Error::from_reason(format!(
+                    "project \"{}\" has a result store, but the worker gave no result store callback",
+                    native.project
+                )));
+            }
+            (_, false) => None,
+        };
         projects.push(Project {
             id: native.project,
             registrations: entries,
             connection: native.connection,
+            results_store,
         });
     }
-    let results_store =
-        result_store.map(|callback| Arc::new(JsResultsStore { callback }) as Arc<dyn ResultsStore>);
-    let running = Worker::from_parts(config, projects, results_store, logging::dispatch(log_sink))
+    let running = Worker::from_parts(config, projects, logging::dispatch(log_sink), skip_check_in)
         .start()
         .await
         .map_err(to_napi_error)?;

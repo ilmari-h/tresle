@@ -1,5 +1,5 @@
 use crate::{
-    ConnectionConfig, IdError, ProjectId, TaskId, WorkflowId, WorkflowVersion,
+    ConnectionConfig, IdError, ProjectId, ResultsStore, TaskId, WorkflowId, WorkflowVersion,
     error::TaskError,
     model::{Handler, RetryPolicy, TaskContext},
 };
@@ -305,6 +305,7 @@ pub struct Project {
     pub(crate) id: ProjectId,
     pub(crate) registrations: Vec<Registration>,
     pub(crate) connection: ConnectionConfig,
+    pub(crate) results_store: Option<Arc<dyn ResultsStore>>,
 }
 
 impl Project {
@@ -317,7 +318,14 @@ impl Project {
             id: ProjectId::try_from(id.as_ref())?,
             registrations,
             connection,
+            results_store: None,
         })
+    }
+
+    /// Default: `NatsResultsStore` on the connection of the project.
+    pub fn with_result_store(mut self, results_store: Arc<dyn ResultsStore>) -> Self {
+        self.results_store = Some(results_store);
+        self
     }
 
     pub fn id(&self) -> &ProjectId {

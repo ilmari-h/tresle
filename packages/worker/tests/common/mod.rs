@@ -4,9 +4,11 @@ use async_nats::{
     HeaderMap,
     jetstream::{self, message::PublishMessage},
 };
+use async_trait::async_trait;
 use bytes::Bytes;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
+use std::collections::{HashMap, HashSet};
 use std::{
     future::{Future, Ready, ready},
     sync::{
@@ -16,10 +18,12 @@ use std::{
     time::Duration,
 };
 use tokio::sync::Mutex;
+use tokio_util::sync::CancellationToken;
 use tresle_worker::{
-    Client, Composable, ConnectionConfig, ExecutionId, Project, ProjectId, Registration, RunId,
-    RunningWorker, StreamMode, Task, TaskContext, TaskError, TaskId, Triggerable, Worker,
-    WorkerConfig, Workflow, protocol,
+    Client, Composable, ConnectionConfig, ExecutionId, NatsResultsStore, Project, ProjectId,
+    Registration, ResultKey, ResultsStore, ResultsStoreError, RunId, RunningWorker, StreamMode,
+    Task, TaskContext, TaskError, TaskId, TaskResult, Triggerable, Worker, WorkerConfig, Workflow,
+    checkin, protocol,
 };
 
 pub const WAIT: Duration = Duration::from_secs(10);
@@ -93,6 +97,14 @@ pub struct World {
     pub nats: async_nats::Client,
     pub js: jetstream::Context,
     workers: Mutex<Vec<RunningWorker>>,
+    servers: CancellationToken,
+    served: std::sync::Mutex<HashSet<ProjectId>>,
+}
+
+impl Drop for World {
+    fn drop(&mut self) {
+        self.servers.cancel();
+    }
 }
 
 impl World {
@@ -107,12 +119,28 @@ impl World {
             .expect("connect to NATS");
         Self {
             suffix,
-            project,
+            project: project.clone(),
             client,
             js: jetstream::new(nats.clone()),
             nats,
             workers: Mutex::default(),
+            servers: CancellationToken::new(),
+            served: Default::default(),
         }
+    }
+
+    /// Answers the check-ins of `project` like the tresle server, with `store` or the NATS store.
+    pub async fn serve(&self, project: &ProjectId, store: Option<Arc<dyn ResultsStore>>) {
+        assert!(
+            self.served.lock().unwrap().insert(project.clone()),
+            "{project} already has a check-in responder"
+        );
+        let store = store.unwrap_or_else(|| Arc::new(NatsResultsStore::new(self.js.clone())));
+        let responder =
+            checkin::CheckinResponder::subscribe(self.nats.clone(), project.clone(), store)
+                .await
+                .expect("subscribe to check-ins");
+        tokio::spawn(responder.run(self.servers.child_token()));
     }
 
     pub fn id(&self, name: &str) -> String {
@@ -171,6 +199,11 @@ impl World {
     }
 
     pub async fn worker_for(&self, config: WorkerConfig, projects: Vec<Project>) -> RunningWorker {
+        for project in &projects {
+            if !self.served.lock().unwrap().contains(project.id()) {
+                self.serve(project.id(), None).await;
+            }
+        }
         let worker = Worker::new(config, projects)
             .start()
             .await
@@ -427,5 +460,41 @@ pub struct GaugeGuard(Arc<AtomicU32>);
 impl Drop for GaugeGuard {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+#[derive(Default)]
+pub struct MemoryResultsStore {
+    pub results: Mutex<HashMap<ResultKey, TaskResult>>,
+}
+
+impl MemoryResultsStore {
+    pub async fn wait(&self, project: &ProjectId, run_id: &RunId, step: u32) -> TaskResult {
+        let key = ResultKey::new(project.clone(), run_id.clone(), ExecutionId::for_step(step));
+        eventually("a result in the memory store", || async {
+            self.results.lock().await.get(&key).cloned()
+        })
+        .await
+    }
+}
+
+#[async_trait]
+impl ResultsStore for MemoryResultsStore {
+    async fn get(&self, key: &ResultKey) -> Result<Option<TaskResult>, ResultsStoreError> {
+        Ok(self.results.lock().await.get(key).cloned())
+    }
+
+    async fn put_if_absent(
+        &self,
+        key: &ResultKey,
+        result: TaskResult,
+    ) -> Result<TaskResult, ResultsStoreError> {
+        let mut results = self.results.lock().await;
+        Ok(results.entry(key.clone()).or_insert(result).clone())
+    }
+
+    async fn delete(&self, key: &ResultKey) -> Result<(), ResultsStoreError> {
+        self.results.lock().await.remove(key);
+        Ok(())
     }
 }

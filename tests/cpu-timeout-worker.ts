@@ -1,4 +1,5 @@
 import { task } from "@tresle/tasks";
+import { unsafeSkipCheckIn } from "@tresle/worker/internal";
 import { Worker } from "@tresle/worker";
 import { z } from "zod";
 
@@ -15,7 +16,9 @@ const cpuTask = task({
   },
 });
 
-await new Worker({ ackWaitMs: 500 }, [
-  { project: project!, connection: { servers }, tasks: [{ task: cpuTask, concurrency: 1 }] },
-]).start();
+await unsafeSkipCheckIn(
+  new Worker({ ackWaitMs: 500 }, [
+    { project: project!, connection: { servers }, tasks: [{ task: cpuTask, concurrency: 1 }] },
+  ]),
+).start();
 console.log("CPU-READY");

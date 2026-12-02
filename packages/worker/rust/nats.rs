@@ -1,7 +1,9 @@
 use crate::{
     config::{AuthConfig, ConnectionConfig, StreamMode},
     error::WorkerError,
-    protocol::{ADVISORIES_STREAM, HISTORY_STREAM, RESULTS_STREAM, TASKS_STREAM, WORKFLOWS_STREAM},
+    protocol::{
+        self, ADVISORIES_STREAM, HISTORY_STREAM, RESULTS_STREAM, TASKS_STREAM, WORKFLOWS_STREAM,
+    },
 };
 use async_nats::jetstream::{
     self,
@@ -84,9 +86,7 @@ pub(crate) async fn ensure_streams(
         },
         StreamConfig {
             name: ADVISORIES_STREAM.into(),
-            subjects: vec![format!(
-                "$JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES.{TASKS_STREAM}.*"
-            )],
+            subjects: vec![protocol::max_deliveries_advisory("*")],
             retention: RetentionPolicy::WorkQueue,
             storage: StorageType::File,
             max_age: DAY * 7,

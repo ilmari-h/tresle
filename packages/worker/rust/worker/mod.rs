@@ -5,7 +5,6 @@ use crate::{
     logging::default_dispatch,
     model::TaskContext,
     protocol::{self, IncomingTaskHeaders, RunTaskNode, TASKS_STREAM},
-    result_store::{NatsResultsStore, ResultKey, ResultsStore, TaskOutcome, TaskResult},
     task::{ErasedTask, Project, RegistrationItem},
     workflow_registry::{NatsWorkflowRegistry, WorkflowDefinition},
 };
@@ -26,6 +25,7 @@ use std::{
 use tokio::{sync::Mutex, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 use tracing::{Dispatch, Instrument, error, info, info_span, instrument::WithSubscriber, warn};
+use tresle_results_store::{NatsResultsStore, ResultKey, ResultsStore, TaskOutcome, TaskResult};
 
 use crate::nats::{connect, ensure_streams};
 
@@ -42,8 +42,8 @@ const PULL_EXPIRES: Duration = Duration::from_secs(2);
 pub struct Worker {
     config: WorkerConfig,
     projects: Vec<Project>,
-    results_store: Option<Arc<dyn ResultsStore>>,
     log_dispatch: Option<Dispatch>,
+    skip_check_in: bool,
 }
 
 impl Worker {
@@ -51,28 +51,23 @@ impl Worker {
         Self {
             config,
             projects,
-            results_store: None,
             log_dispatch: None,
+            skip_check_in: false,
         }
-    }
-
-    pub fn with_result_store(mut self, results_store: Arc<dyn ResultsStore>) -> Self {
-        self.results_store = Some(results_store);
-        self
     }
 
     #[cfg(feature = "napi")]
     pub(crate) fn from_parts(
         config: WorkerConfig,
         projects: Vec<Project>,
-        results_store: Option<Arc<dyn ResultsStore>>,
         log_dispatch: Dispatch,
+        skip_check_in: bool,
     ) -> Self {
         Self {
             config,
             projects,
-            results_store,
             log_dispatch: Some(log_dispatch),
+            skip_check_in,
         }
     }
 
@@ -95,7 +90,7 @@ impl Worker {
 
         let stop = CancellationToken::new();
         let mut engines = Vec::new();
-        let mut loops = Vec::new();
+        let mut pollers = Vec::new();
         let started = async {
             for project in self.projects {
                 let connection = project.connection.clone();
@@ -106,9 +101,10 @@ impl Worker {
                 );
                 let client = connect(&connection).await?;
                 let context = jetstream::new(client.clone());
+                let custom_store = project.results_store.is_some();
                 let engine = Arc::new(Engine {
                     client,
-                    results_store: self
+                    results_store: project
                         .results_store
                         .clone()
                         .unwrap_or_else(|| Arc::new(NatsResultsStore::new(context.clone()))),
@@ -121,13 +117,32 @@ impl Worker {
                 });
                 engines.push(engine.clone());
 
-                ensure_streams(
-                    &engine.context,
-                    connection.stream_mode(),
-                    self.results_store.is_none(),
-                )
-                .await?;
-                start_project(&engine, project, &mut loops).await?;
+                ensure_streams(&engine.context, connection.stream_mode(), !custom_store).await?;
+
+                // Checkin with central server
+                if !self.skip_check_in {
+                    tresle_results_store::checkin::check_in(
+                        &engine.client,
+                        &project.id,
+                        engine.results_store.as_ref(),
+                    )
+                    .await?;
+                    info!("project {}: checked in", project.id);
+                }
+                let mut tasks = Vec::new();
+                let mut workflows = Vec::new();
+                for registration in project.registrations {
+                    match registration.item {
+                        RegistrationItem::Task { task, concurrency } => {
+                            tasks.push((task, concurrency));
+                        }
+                        RegistrationItem::Workflow { id, steps } => {
+                            workflows.push(WorkflowDefinition::new(id, steps));
+                        }
+                    }
+                }
+                register_workflows(&engine, &project.id, workflows).await?;
+                start_pollers(&engine, &project.id, tasks, &mut pollers).await?;
             }
             Ok::<_, WorkerError>(())
         }
@@ -138,11 +153,11 @@ impl Worker {
                 engines,
                 stop,
                 log_dispatch,
-                loops: Mutex::new(Some(loops)),
+                pollers: Mutex::new(Some(pollers)),
             }),
         };
         if let Err(error) = started {
-            let _ = running.stop_loops().await;
+            let _ = running.stop_pollers().await;
             return Err(error);
         }
         info!("worker ready");
@@ -150,59 +165,60 @@ impl Worker {
     }
 }
 
-/// Registers the workflows of `project`, then starts its reaper and its task pull loops.
-async fn start_project(
-    engine: &Arc<Engine>,
-    project: Project,
-    loops: &mut Vec<JoinHandle<()>>,
+async fn register_workflows(
+    engine: &Engine,
+    project: &ProjectId,
+    workflows: Vec<WorkflowDefinition>,
 ) -> Result<(), WorkerError> {
-    let mut tasks = Vec::new();
-    for registration in project.registrations {
-        match registration.item {
-            RegistrationItem::Task { task, concurrency } => tasks.push((task, concurrency)),
-            RegistrationItem::Workflow { id, steps } => {
-                let definition = WorkflowDefinition::new(id, steps);
-                engine
-                    .workflow_registry
-                    .register(&project.id, &definition)
-                    .await?;
-                info!(
-                    "registered workflow {}/{}@{}",
-                    project.id, definition.workflow_id, definition.version
-                );
-            }
-        }
+    for definition in workflows {
+        engine
+            .workflow_registry
+            .register(project, &definition)
+            .await?;
+        info!(
+            "registered workflow {project}/{}@{}",
+            definition.workflow_id, definition.version
+        );
     }
+    Ok(())
+}
 
-    // The reaper fails task messages that use all their deliveries.
-    loops.push(Reaper::start(engine).await?);
-
+/// Creates the consumer and the reaper consumer of each task, then starts its pollers.
+async fn start_pollers(
+    engine: &Arc<Engine>,
+    project: &ProjectId,
+    tasks: Vec<(ErasedTask, usize)>,
+    pollers: &mut Vec<JoinHandle<()>>,
+) -> Result<(), WorkerError> {
     for (task, concurrency) in tasks {
-        let name = protocol::task_consumer(&project.id, &task.id, task.version);
+        let name = protocol::task_consumer(project, &task.id, task.version);
         let consumer = upsert_consumer(
             engine,
             TASKS_STREAM,
             &name,
-            Some(protocol::task_subject(&project.id, &task.id, task.version)),
+            Some(protocol::task_subject(project, &task.id, task.version)),
             task.retry.max_attempts as i64,
         )
         .await?;
+        // The reaper fails the messages of this task that use all their deliveries.
+        let reaper = protocol::reaper_consumer(project, &task.id, task.version);
+        pollers.push(Reaper::start(engine, reaper, &name).await?);
         info!(
             "registered task {}/{}@v{} (concurrency {concurrency})",
-            project.id, task.id, task.version
+            project, task.id, task.version
         );
 
-        // Each loop runs one message at a time.
+        // Each poller runs one message at a time.
         for _ in 0..concurrency {
             let engine = engine.clone();
-            let project = project.id.clone();
+            let project = project.clone();
             let task = task.clone();
             let consumer = consumer.clone();
             let name = name.clone();
             let log_dispatch = engine.log_dispatch.clone();
-            loops.push(tokio::spawn(
+            pollers.push(tokio::spawn(
                 async move {
-                    pull_loop(engine, name, consumer, move |engine, message| {
+                    run_poller(engine, name, consumer, move |engine, message| {
                         let project = project.clone();
                         let task = task.clone();
                         async move { execute_task(engine, project, task, message).await }
@@ -225,22 +241,22 @@ struct RunningWorkerInner {
     engines: Vec<Arc<Engine>>,
     stop: CancellationToken,
     log_dispatch: Dispatch,
-    loops: Mutex<Option<Vec<JoinHandle<()>>>>,
+    pollers: Mutex<Option<Vec<JoinHandle<()>>>>,
 }
 
 impl RunningWorker {
     pub async fn stop(&self) -> Result<(), WorkerError> {
         let log_dispatch = self.inner.log_dispatch.clone();
-        self.stop_loops().with_subscriber(log_dispatch).await
+        self.stop_pollers().with_subscriber(log_dispatch).await
     }
 
-    async fn stop_loops(&self) -> Result<(), WorkerError> {
+    async fn stop_pollers(&self) -> Result<(), WorkerError> {
         self.inner.stop.cancel();
-        if let Some(loops) = self.inner.loops.lock().await.take() {
+        if let Some(pollers) = self.inner.pollers.lock().await.take() {
             info!("worker stopping");
-            for result in futures_util::future::join_all(loops).await {
+            for result in futures_util::future::join_all(pollers).await {
                 if let Err(error) = result {
-                    error!("worker loop failed: {error}");
+                    error!("poller failed: {error}");
                 }
             }
             for engine in &self.inner.engines {
@@ -356,7 +372,7 @@ async fn upsert_consumer(
     }
 }
 
-async fn pull_loop<F, Fut>(engine: Arc<Engine>, name: String, consumer: PullConsumer, handle: F)
+async fn run_poller<F, Fut>(engine: Arc<Engine>, name: String, consumer: PullConsumer, handle: F)
 where
     F: Fn(Arc<Engine>, jetstream::Message) -> Fut + Send + Sync + 'static,
     Fut: FutureResult,
@@ -1105,7 +1121,7 @@ async fn append_workflow_terminal(
     append_event(engine, project, event).await
 }
 
-fn now() -> String {
+pub(crate) fn now() -> String {
     let timestamp: chrono::DateTime<chrono::Utc> = std::time::SystemTime::now().into();
     timestamp.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }

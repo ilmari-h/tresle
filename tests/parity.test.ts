@@ -12,9 +12,13 @@ import {
   type AnyWorkflow,
 } from "@tresle/tasks";
 import { readHistory, TASKS_STREAM } from "@tresle/tasks/internal";
+import { unsafeSkipCheckIn } from "@tresle/worker/internal";
 import { Worker, type Logger, type Registrable } from "@tresle/worker";
 import { z } from "zod";
 import scenarios from "./fixtures/parity/scenarios.json";
+
+const testWorker = (...args: ConstructorParameters<typeof Worker>) =>
+  unsafeSkipCheckIn(new Worker(...args));
 
 const servers = process.env.NATS_URL ?? "nats://localhost:4222";
 const quiet: Logger = { info() {}, warn() {}, error() {} };
@@ -144,7 +148,7 @@ async function trace(scenario: Scenario, nc: NatsConnection, jsm: JetStreamManag
     else if (part === target) registrations.push({ workflow: part });
   }
   // The worker registers the workflow before the client can trigger it.
-  const worker = await new Worker({ logger: quiet }, [
+  const worker = await testWorker({ logger: quiet }, [
     { project, connection: { servers }, tasks: registrations },
   ]).start();
 

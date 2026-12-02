@@ -1,15 +1,14 @@
+pub use tresle_results_store::{RESULTS_STREAM, RunTaskNode, result_subject};
+
 use crate::{
     ExecutionId, ProjectId, RunId, TaskId, WorkflowId, WorkflowVersion, error::WorkerError,
 };
 use async_nats::HeaderMap;
-use serde::{Deserialize, Serialize};
 
 pub const TASKS_STREAM: &str = "TRESLE_TASKS";
 pub const HISTORY_STREAM: &str = "TRESLE_HISTORY";
-pub const RESULTS_STREAM: &str = "TRESLE_RESULTS";
 pub const WORKFLOWS_STREAM: &str = "TRESLE_WORKFLOWS";
 pub const ADVISORIES_STREAM: &str = "TRESLE_ADVISORIES";
-pub const REAPER_CONSUMER: &str = "reaper";
 
 pub const HEADER_RUN_ID: &str = "Tresle-Run-Id";
 pub const HEADER_STEP: &str = "Tresle-Step";
@@ -39,9 +38,6 @@ pub fn parse_task_subject(subject: &str) -> Result<(ProjectId, TaskId, u32), Wor
 pub fn history_subject(project: &ProjectId, run_id: &RunId, execution_id: &ExecutionId) -> String {
     format!("tresle.history.{project}.{run_id}.{execution_id}")
 }
-pub fn result_subject(project: &ProjectId, run_id: &RunId, execution_id: &ExecutionId) -> String {
-    format!("tresle.result.{project}.{run_id}.{execution_id}")
-}
 pub fn workflow_subject(
     project: &ProjectId,
     workflow_id: &WorkflowId,
@@ -54,6 +50,13 @@ pub fn event_subject(project: &ProjectId, run_id: &RunId, event_id: &str) -> Str
 }
 pub fn task_consumer(project: &ProjectId, id: &TaskId, version: u32) -> String {
     format!("{project}_task_{id}_v{version}")
+}
+/// Reads the max-deliveries advisories of the task consumer with the same project, ID, and version.
+pub fn reaper_consumer(project: &ProjectId, id: &TaskId, version: u32) -> String {
+    format!("{project}_reap_{id}_v{version}")
+}
+pub fn max_deliveries_advisory(task_consumer: &str) -> String {
+    format!("$JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES.{TASKS_STREAM}.{task_consumer}")
 }
 /// The `Nats-Msg-Id` of a task message. `TRESLE_TASKS` drops a second message with the same ID.
 pub fn step_message_id(project: &ProjectId, run_id: &RunId, step: u32) -> String {
@@ -76,6 +79,7 @@ pub fn trigger_headers(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde::Deserialize;
 
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -188,23 +192,6 @@ mod tests {
         );
         assert!(IncomingTaskHeaders::read(Some(&headers)).is_err());
     }
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RunTaskNode {
-    pub node_id: String,
-    pub step: u32,
-    pub task_id: TaskId,
-    pub task_version: u32,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub workflow_version: Option<WorkflowVersion>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub parent_workflow_id: Option<WorkflowId>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub workflow_path: Vec<WorkflowId>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub parent_node_id: Option<String>,
 }
 
 #[derive(Clone, Debug)]

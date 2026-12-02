@@ -1,46 +1,13 @@
 #[path = "common/mod.rs"]
 mod common;
 
-use async_trait::async_trait;
-use common::{Counter, World, config, connection, counted, eventually};
+use common::{Counter, MemoryResultsStore, World, config, connection, counted};
 use serde_json::{Value, json};
-use std::{collections::HashMap, sync::Arc};
-use tokio::sync::Mutex;
+use std::sync::Arc;
 use tresle_worker::{
-    ExecutionId, Project, ProjectId, Registration, ResultKey, ResultsStore, ResultsStoreError,
-    RunId, RunningWorker, TaskError, TaskOutcome, TaskResult, Worker,
+    ExecutionId, Project, Registration, ResultKey, ResultsStore, RunId, RunningWorker, TaskError,
+    TaskOutcome, TaskResult, Worker,
 };
-
-#[derive(Default)]
-struct MemoryResultsStore {
-    results: Mutex<HashMap<ResultKey, TaskResult>>,
-}
-
-impl MemoryResultsStore {
-    async fn wait(&self, project: &ProjectId, run_id: &RunId, step: u32) -> TaskResult {
-        let key = ResultKey::new(project.clone(), run_id.clone(), ExecutionId::for_step(step));
-        eventually("a result in the memory store", || async {
-            self.results.lock().await.get(&key).cloned()
-        })
-        .await
-    }
-}
-
-#[async_trait]
-impl ResultsStore for MemoryResultsStore {
-    async fn get(&self, key: &ResultKey) -> Result<Option<TaskResult>, ResultsStoreError> {
-        Ok(self.results.lock().await.get(key).cloned())
-    }
-
-    async fn put_if_absent(
-        &self,
-        key: &ResultKey,
-        result: TaskResult,
-    ) -> Result<TaskResult, ResultsStoreError> {
-        let mut results = self.results.lock().await;
-        Ok(results.entry(key.clone()).or_insert(result).clone())
-    }
-}
 
 async fn start(
     w: &World,
@@ -53,8 +20,8 @@ async fn start(
         registrations.into_iter().collect(),
     )
     .unwrap();
-    Worker::new(config(), vec![project])
-        .with_result_store(store)
+    w.serve(&w.project, Some(store.clone())).await;
+    Worker::new(config(), vec![project.with_result_store(store)])
         .start()
         .await
         .expect("start the worker")

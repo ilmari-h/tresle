@@ -1,31 +1,10 @@
 mod common;
 
 use async_nats::jetstream::{self, stream};
-use async_trait::async_trait;
-use common::{World, config, connection, serial};
+use common::{MemoryResultsStore, World, config, connection, serial};
 use serde_json::Value;
 use std::{future::Future, sync::Arc, time::Duration};
-use tresle_worker::{
-    Client, Project, ResultKey, ResultsStore, ResultsStoreError, StreamMode, TaskResult, Worker,
-    protocol,
-};
-
-struct PassthroughResultsStore;
-
-#[async_trait]
-impl ResultsStore for PassthroughResultsStore {
-    async fn get(&self, _key: &ResultKey) -> Result<Option<TaskResult>, ResultsStoreError> {
-        Ok(None)
-    }
-
-    async fn put_if_absent(
-        &self,
-        _key: &ResultKey,
-        result: TaskResult,
-    ) -> Result<TaskResult, ResultsStoreError> {
-        Ok(result)
-    }
-}
+use tresle_worker::{Client, Project, ProjectId, StreamMode, Worker, protocol};
 
 /// Runs `body` with a changed history stream, and restores the stream also when `body` panics.
 async fn with_history_config<Fut>(
@@ -140,11 +119,17 @@ async fn a_custom_store_worker_does_not_require_the_results_stream() {
         ..connection()
     };
 
+    let store = Arc::new(MemoryResultsStore::default());
+    let project = ProjectId::try_from("streams").unwrap();
+    w.serve(&project, Some(store.clone())).await;
     let result = Worker::new(
         config(),
-        vec![Project::new("streams", required, vec![task.registration(1)]).unwrap()],
+        vec![
+            Project::new(&project, required, vec![task.registration(1)])
+                .unwrap()
+                .with_result_store(store),
+        ],
     )
-    .with_result_store(Arc::new(PassthroughResultsStore))
     .start()
     .await;
     if let Ok(running) = &result {

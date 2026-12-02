@@ -143,7 +143,7 @@ impl WorkerConfig {
 }
 
 impl ConnectionConfig {
-    pub(crate) fn validate(&self) -> Result<(), String> {
+    pub fn validate(&self) -> Result<(), String> {
         if self.servers.is_empty() {
             return Err("servers must have at least one URL".into());
         }
@@ -153,6 +153,10 @@ impl ConnectionConfig {
             }
         }
         Ok(())
+    }
+
+    pub async fn connect(&self) -> Result<async_nats::Client, crate::WorkerError> {
+        crate::nats::connect(self).await
     }
 
     pub(crate) fn stream_mode(&self) -> StreamMode {

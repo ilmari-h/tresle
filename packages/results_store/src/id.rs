@@ -136,7 +136,8 @@ impl WorkflowVersion {
     pub const LEN: usize = 16;
 
     /// The first [`Self::LEN`] hex characters of the SHA-256 of `canonical`.
-    pub(crate) fn fingerprint(canonical: &[u8]) -> Self {
+    #[doc(hidden)]
+    pub fn fingerprint(canonical: &[u8]) -> Self {
         use sha2::{Digest, Sha256};
         let hex: String = Sha256::digest(canonical)
             .iter()

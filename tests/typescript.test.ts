@@ -32,6 +32,7 @@ import {
   type HistoryKey,
   type HistoryRecord,
 } from "@tresle/tasks/internal";
+import { unsafeSkipCheckIn } from "@tresle/worker/internal";
 import {
   Worker,
   type Registrable,
@@ -42,6 +43,9 @@ import {
 } from "@tresle/worker";
 import { z } from "zod";
 import protocol from "./fixtures/protocol.json";
+
+const testWorker = (...args: ConstructorParameters<typeof Worker>) =>
+  unsafeSkipCheckIn(new Worker(...args));
 
 const servers = process.env.NATS_URL ?? "nats://localhost:4222";
 const project = "test";
@@ -72,7 +76,7 @@ async function start(items: readonly (AnyTask | AnyWorkflow)[], cfg: { ackWaitMs
   const registrations: Registrable[] = items.map((item) =>
     item.kind === "task" ? { task: item } : { workflow: item },
   );
-  const w = await new Worker(cfg, [
+  const w = await testWorker(cfg, [
     { project, connection: { servers }, tasks: registrations },
   ]).start();
   running.push(w);
@@ -372,30 +376,41 @@ describe("worker", () => {
         values.set(id, result);
         return result;
       },
+      async delete(key) {
+        values.delete(keyOf(key));
+      },
     };
+    const storeProject = `store-${uid()}`;
+    const storeClient = await createClient({ servers, project: storeProject });
     const custom = task({
       id: `custom-store-${uid()}`,
       version: 1,
       input: z.object({ value: z.number() }),
       run: ({ value }) => ({ value: value * 2 }),
     });
-    const worker = await new Worker({ resultStore }, [
-      { project, connection: { servers }, tasks: [{ task: custom }] },
+    const worker = await testWorker({}, [
+      {
+        project: storeProject,
+        connection: { servers },
+        resultStore,
+        tasks: [{ task: custom }],
+      },
     ]).start();
     running.push(worker);
 
-    const { runId } = await client.trigger(custom, { value: 6 });
+    const { runId } = await storeClient.trigger(custom, { value: 6 });
     const deadline = Date.now() + 10_000;
     while (!values.has(`${runId}:0`) && Date.now() < deadline) await Bun.sleep(25);
 
-    expect(reads).toContainEqual({ projectId: project, runId, executionId: "0" });
-    expect(writes).toContainEqual({ projectId: project, runId, executionId: "0" });
+    expect(reads).toContainEqual({ projectId: storeProject, runId, executionId: "0" });
+    expect(writes).toContainEqual({ projectId: storeProject, runId, executionId: "0" });
     expect(values.get(`${runId}:0`)).toMatchObject({
       status: "completed",
       input: { value: 6 },
       output: { value: 12 },
       attempt: 1,
     });
+    await storeClient.close();
   });
 
   test("an invalid limit throws", () => {
@@ -444,7 +459,7 @@ describe("worker", () => {
         run: (n, ctx) => ({ project: ctx.projectId, value: n + add }),
       });
     const [inAlpha, inBeta] = [make(1), make(100)];
-    const worker = await new Worker({}, [
+    const worker = await testWorker({}, [
       { project: "alpha", connection: { servers }, tasks: [{ task: inAlpha }] },
       { project: "beta", connection: { servers }, tasks: [{ task: inBeta }] },
     ]).start();

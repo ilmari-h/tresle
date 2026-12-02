@@ -1,5 +1,4 @@
-use super::ResultsStoreError;
-use crate::{ExecutionId, ProjectId, RunId, error::ErrorInfo, protocol::RunTaskNode};
+use crate::{ErrorInfo, ExecutionId, ProjectId, ResultsStoreError, RunId, RunTaskNode};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -21,7 +20,7 @@ impl ResultKey {
         }
     }
 
-    pub(crate) fn for_step(project_id: &ProjectId, run_id: &RunId, step: u32) -> Self {
+    pub fn for_step(project_id: &ProjectId, run_id: &RunId, step: u32) -> Self {
         Self::new(
             project_id.clone(),
             run_id.clone(),
@@ -73,6 +72,9 @@ pub trait ResultsStore: Send + Sync {
         key: &ResultKey,
         result: TaskResult,
     ) -> Result<TaskResult, ResultsStoreError>;
+
+    /// The worker and the tresle server use this only for their check-in probes.
+    async fn delete(&self, key: &ResultKey) -> Result<(), ResultsStoreError>;
 }
 
 #[cfg(test)]

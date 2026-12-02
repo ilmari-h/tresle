@@ -168,7 +168,8 @@ fn normalize(message: &async_nats::Message, suffix: &str, versions: &[String]) -
         .reply
         .as_ref()
         .is_some_and(|reply| reply.starts_with("$JS.ACK."));
-    if !subject.contains(suffix) || delivery {
+    let checkin = subject.starts_with("tresle.control.") || subject.contains(".tresle-checkin-");
+    if !subject.contains(suffix) || delivery || checkin {
         return None;
     }
     let body = String::from_utf8_lossy(&message.payload).to_string();

@@ -1,11 +1,11 @@
 use crate::{
     error::WorkerError,
     protocol::{self, HISTORY_STREAM, RunTaskNode},
-    result_store::{ResultKey, TaskOutcome, TaskResult},
 };
 use async_nats::jetstream::{self, message::PublishMessage, stream::LastRawMessageErrorKind};
 use bytes::Bytes;
 use serde::{Deserialize, Serialize};
+use tresle_results_store::{ResultKey, TaskOutcome, TaskResult};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]

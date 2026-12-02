@@ -4,7 +4,6 @@ use crate::{
     error::WorkerError,
     nats::{connect, ensure_streams},
     protocol,
-    result_store::{NatsResultsStore, ResultKey, ResultsStore, TaskResult},
     task::Triggerable,
     workflow_registry::NatsWorkflowRegistry,
 };
@@ -13,6 +12,7 @@ use bytes::Bytes;
 use serde::Serialize;
 use serde_json::json;
 use std::sync::Arc;
+use tresle_results_store::{NatsResultsStore, ResultKey, ResultsStore, TaskResult};
 
 /// Triggers and reads the runs of one project.
 pub struct Client {
@@ -129,6 +129,12 @@ impl Client {
     ) -> Result<Option<TaskResult>, WorkerError> {
         let key = ResultKey::new(self.project.clone(), run_id.clone(), execution_id.clone());
         self.results_store.get(&key).await.map_err(Into::into)
+    }
+
+    /// Default: `NatsResultsStore` on the connection of the client.
+    pub fn with_result_store(mut self, results_store: Arc<dyn ResultsStore>) -> Self {
+        self.results_store = results_store;
+        self
     }
 
     pub fn project(&self) -> &ProjectId {

@@ -20,6 +20,8 @@ export interface WorkerProject {
   readonly project: string;
   readonly tasks: readonly Registrable[];
   readonly connection: ConnectionConfig;
+  /** Stores the complete task results of this project. Default: NATS JetStream. */
+  readonly resultStore?: ResultStore;
 }
 
 export type AuthConfig =
@@ -57,14 +59,14 @@ export interface WorkerConfig {
   logger?: Logger;
   /** Delay between pulls after a pull fails. Default exponential, 500ms to 30s. */
   pullBackoff?: PullBackoff;
-  /** Stores complete task results. Default: NATS JetStream. */
-  resultStore?: ResultStore;
 }
 
 export interface ResultStore {
   get(key: ResultKey): Promise<TaskResult | undefined>;
   /** Stores only when the key is empty, then returns the result that owns the key. */
   putIfAbsent(key: ResultKey, result: TaskResult): Promise<TaskResult>;
+  /** The worker and the tresle server use this only for their check-in probes. */
+  delete(key: ResultKey): Promise<void>;
 }
 
 export interface RunningWorker {
@@ -97,7 +99,8 @@ interface BridgeResult {
 
 type ResultStoreRequest =
   | { operation: "get"; key: ResultKey }
-  | { operation: "putIfAbsent"; key: ResultKey; result: TaskResult };
+  | { operation: "putIfAbsent"; key: ResultKey; result: TaskResult }
+  | { operation: "delete"; key: ResultKey };
 
 type ResultStoreResponse =
   | { ok: true; value: TaskResult | null }
@@ -114,26 +117,45 @@ interface NativeModule {
     runTask: (payload: Buffer) => Promise<Buffer>,
     cancel: (invocationId: Buffer) => void,
     log: (record: Buffer) => void,
-    resultStore?: (payload: Buffer) => Promise<Buffer>,
+    resultStore: ((payload: Buffer) => Promise<Buffer>) | undefined,
+    skipCheckIn: boolean,
   ): Promise<NativeRunningWorker>;
 }
 
 const DEFAULT_CONCURRENCY = 10;
 
+let skipCheckIn: (worker: Worker) => void;
+
+/** Starts `worker` without the check-in with the tresle server. For the tests of this repository. */
+export function unsafeSkipCheckIn(worker: Worker): Worker {
+  skipCheckIn(worker);
+  return worker;
+}
+
 export class Worker {
+  #skipCheckIn = false;
+
+  static {
+    skipCheckIn = (worker) => {
+      worker.#skipCheckIn = true;
+    };
+  }
+
   private readonly registrations: readonly Registration[];
   private readonly connections = new Map<string, ConnectionConfig>();
+  private readonly stores = new Map<string, ResultStore>();
 
   constructor(
     private readonly config: WorkerConfig,
     projects: readonly WorkerProject[],
   ) {
     const byKey = new Map<string, Registration>();
-    for (const { project, tasks, connection } of projects) {
+    for (const { project, tasks, connection, resultStore } of projects) {
       assertValidProjectId(project);
       if (this.connections.has(project)) throw new Error(`duplicate project "${project}"`);
       validateConnection(connection);
       this.connections.set(project, connection);
+      if (resultStore) this.stores.set(project, resultStore);
       for (const registration of tasks) {
         const item = registration.task ?? registration.workflow;
         if (!item) throw new Error("a registration must contain a task or workflow");
@@ -156,17 +178,24 @@ export class Worker {
     if (this.registrations.length === 0) {
       throw new Error("provide at least one task or workflow");
     }
-    const { logger = consoleLogger, resultStore, ...config } = this.config;
+    const { logger = consoleLogger, ...config } = this.config;
     validateConfig(config);
     const tasks = new Map<string, AnyTask>();
     const nativeProjects = new Map<
       string,
-      { project: string; connection: unknown; tasks: unknown[]; workflows: unknown[] }
+      {
+        project: string;
+        connection: unknown;
+        customResultStore: boolean;
+        tasks: unknown[];
+        workflows: unknown[];
+      }
     >();
     for (const [project, connection] of this.connections) {
       nativeProjects.set(project, {
         project,
         connection: normalizeConnection(connection),
+        customResultStore: this.stores.has(project),
         tasks: [],
         workflows: [],
       });
@@ -249,9 +278,9 @@ export class Worker {
       };
       logger[record.level](`${record.scope} ${record.message}`);
     };
-    const nativeResultStore = resultStore
-      ? (payload: Buffer) => dispatchResultStore(resultStore, payload)
-      : undefined;
+    const stores = this.stores;
+    const nativeResultStore =
+      stores.size > 0 ? (payload: Buffer) => dispatchResultStore(stores, payload) : undefined;
     const running = await loadNative().startWorker(
       Buffer.from(JSON.stringify(config)),
       Buffer.from(JSON.stringify([...nativeProjects.values()])),
@@ -259,6 +288,7 @@ export class Worker {
       cancel,
       nativeLog,
       nativeResultStore,
+      this.#skipCheckIn,
     );
     return { stop: () => running.stop() };
   }
@@ -268,12 +298,19 @@ function taskKey(project: string, taskId: string): string {
   return `${project}/${taskId}`;
 }
 
-async function dispatchResultStore(store: ResultStore, payload: Buffer): Promise<Buffer> {
+async function dispatchResultStore(
+  stores: ReadonlyMap<string, ResultStore>,
+  payload: Buffer,
+): Promise<Buffer> {
   let request: ResultStoreRequest;
   try {
     request = JSON.parse(payload.toString("utf8")) as ResultStoreRequest;
   } catch (error) {
     return encodeStoreError("serialization", error);
+  }
+  const store = stores.get(request.key.projectId);
+  if (!store) {
+    return encodeStoreError("backend", `project "${request.key.projectId}" has no result store`);
   }
   try {
     switch (request.operation) {
@@ -281,6 +318,9 @@ async function dispatchResultStore(store: ResultStore, payload: Buffer): Promise
         return encodeStoreValue((await store.get(request.key)) ?? null);
       case "putIfAbsent":
         return encodeStoreValue(await store.putIfAbsent(request.key, request.result));
+      case "delete":
+        await store.delete(request.key);
+        return encodeStoreValue(null);
       default:
         return encodeStoreError("serialization", "unknown result store operation");
     }
@@ -338,7 +378,7 @@ function normalizeConnection(config: ConnectionConfig): unknown {
   };
 }
 
-function validateConfig(config: Omit<WorkerConfig, "logger" | "resultStore">): void {
+function validateConfig(config: Omit<WorkerConfig, "logger">): void {
   if (
     config.ackWaitMs !== undefined &&
     (!Number.isInteger(config.ackWaitMs) || config.ackWaitMs < 3)
