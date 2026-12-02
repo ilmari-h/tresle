@@ -149,19 +149,6 @@ pub async fn check_in(
     deleted.map_err(Into::into)
 }
 
-/// Answers the check-ins of `project` until `stop` is cancelled. Run one for each project.
-pub async fn serve_checkin(
-    client: async_nats::Client,
-    project: ProjectId,
-    store: Arc<dyn ResultsStore>,
-    stop: CancellationToken,
-) -> Result<(), CheckinError> {
-    CheckinResponder::subscribe(client, project, store)
-        .await?
-        .run(stop)
-        .await
-}
-
 /// A check-in subscription of one project. It receives requests from the return of `subscribe`.
 pub struct CheckinResponder {
     client: async_nats::Client,
@@ -189,13 +176,19 @@ impl CheckinResponder {
         })
     }
 
+    /// Returns `Ok` only after `stop` is cancelled.
     pub async fn run(mut self, stop: CancellationToken) -> Result<(), CheckinError> {
         loop {
             let message = tokio::select! {
                 _ = stop.cancelled() => return Ok(()),
                 message = self.requests.next() => match message {
                     Some(message) => message,
-                    None => return Ok(()),
+                    None => {
+                        return Err(CheckinError::Nats(format!(
+                            "the check-in subscription of project \"{}\" closed",
+                            self.project
+                        )));
+                    }
                 },
             };
             let Some(reply_to) = message.reply else {
@@ -211,11 +204,22 @@ impl CheckinResponder {
                     reason: format!("invalid check-in request: {error}"),
                 },
             };
-            let payload = Bytes::from(serde_json::to_vec(&reply).map_err(CheckinError::protocol)?);
-            self.client
-                .publish(reply_to, payload)
-                .await
-                .map_err(CheckinError::nats)?;
+            let payload = match serde_json::to_vec(&reply) {
+                Ok(payload) => Bytes::from(payload),
+                Err(error) => {
+                    tracing::error!(
+                        "project {}: cannot encode the check-in reply: {error}",
+                        self.project
+                    );
+                    continue;
+                }
+            };
+            if let Err(error) = self.client.publish(reply_to, payload).await {
+                tracing::warn!(
+                    "project {}: cannot publish the check-in reply: {error}",
+                    self.project
+                );
+            }
         }
     }
 }

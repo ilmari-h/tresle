@@ -112,7 +112,8 @@ impl Server {
         let result = tokio::select! {
             result = http => result.map_err(ServerError::from),
             Some(joined) = checkins.join_next() => match joined {
-                Ok(Ok(())) => Ok(()),
+                Ok(Ok(())) if stop.is_cancelled() => Ok(()),
+                Ok(Ok(())) => Err(ServerError::Config("a check-in task stopped early".into())),
                 Ok(Err(error)) => Err(error.into()),
                 Err(error) => Err(ServerError::Config(format!("a check-in task failed: {error}"))),
             },
