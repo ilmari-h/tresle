@@ -1,5 +1,6 @@
 use crate::common::{World, config, connection};
-use tresle_worker::{Client, Project, ProjectId, RunId, Task, TaskContext, TaskError};
+use std::time::Duration;
+use tresle_worker::{Client, Project, ProjectId, RunId, Task, TaskContext, TaskError, Worker};
 
 fn tagged(id: &str, tag: &'static str) -> Task<i64, String> {
     Task::new(
@@ -59,6 +60,50 @@ async fn one_worker_keeps_two_projects_with_the_same_ids_apart() {
     }
 
     assert_eq!(outputs, [format!("a:{alpha}:1"), format!("b:{beta}:2")]);
+}
+
+#[tokio::test]
+async fn no_task_runs_when_one_project_fails_its_check_in() {
+    let w = World::new().await;
+    let served = ProjectId::try_from(format!("{}-served", w.project)).unwrap();
+    let unserved = ProjectId::try_from(format!("{}-unserved", w.project)).unwrap();
+    let task_id = w.id("echo");
+    w.serve(&served, None).await;
+
+    let client = Client::connect(served.clone(), connection()).await.unwrap();
+    let run_id = RunId::try_from(w.id("run")).unwrap();
+    client
+        .trigger_with_run_id(&tagged(&task_id, "client"), 1, run_id.clone())
+        .await
+        .unwrap();
+
+    let error = Worker::new(
+        config(),
+        vec![
+            Project::new(
+                &served,
+                connection(),
+                vec![tagged(&task_id, "a").registration(1)],
+            )
+            .unwrap(),
+            Project::new(
+                &unserved,
+                connection(),
+                vec![tagged(&task_id, "b").registration(1)],
+            )
+            .unwrap(),
+        ],
+    )
+    .start()
+    .await
+    .err()
+    .expect("the worker does not start")
+    .to_string();
+    assert!(error.contains(unserved.as_str()), "{error}");
+
+    let mut run = w.run(run_id.as_str());
+    run.project = served;
+    run.assert_no_result(0, Duration::from_millis(500)).await;
 }
 
 #[test]

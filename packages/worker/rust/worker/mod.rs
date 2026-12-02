@@ -89,80 +89,135 @@ impl Worker {
         }
 
         let stop = CancellationToken::new();
-        let mut engines = Vec::new();
-        let mut pollers = Vec::new();
-        let started = async {
-            for project in self.projects {
-                let connection = project.connection.clone();
-                info!(
-                    "project {}: connecting to {}",
-                    project.id,
-                    connection.servers.join(", ")
-                );
-                let client = connect(&connection).await?;
-                let context = jetstream::new(client.clone());
-                let custom_store = project.results_store.is_some();
-                let engine = Arc::new(Engine {
-                    client,
-                    results_store: project
-                        .results_store
-                        .clone()
-                        .unwrap_or_else(|| Arc::new(NatsResultsStore::new(context.clone()))),
-                    history_store: NatsHistoryStore::new(context.clone()),
-                    workflow_registry: NatsWorkflowRegistry::new(context.clone()),
-                    context,
-                    config: self.config.clone(),
-                    stop: stop.clone(),
-                    log_dispatch: log_dispatch.clone(),
-                });
-                engines.push(engine.clone());
+        let skip_check_in = self.skip_check_in;
 
-                ensure_streams(&engine.context, connection.stream_mode(), !custom_store).await?;
-
-                // Checkin with central server
-                if !self.skip_check_in {
-                    tresle_results_store::checkin::check_in(
-                        &engine.client,
-                        &project.id,
-                        engine.results_store.as_ref(),
-                    )
-                    .await?;
-                    info!("project {}: checked in", project.id);
+        // Connect, check the streams, and check in for all projects. No poller starts before all pass.
+        let connected = futures_util::future::join_all(self.projects.into_iter().map(|project| {
+            connect_project(
+                project,
+                self.config.clone(),
+                stop.clone(),
+                log_dispatch.clone(),
+                skip_check_in,
+            )
+        }))
+        .await;
+        let mut projects = Vec::new();
+        let mut failure = None;
+        for result in connected {
+            match result {
+                Ok(connected) => projects.push(connected),
+                Err(error) => {
+                    failure.get_or_insert(error);
                 }
-                let mut tasks = Vec::new();
-                let mut workflows = Vec::new();
-                for registration in project.registrations {
-                    match registration.item {
-                        RegistrationItem::Task { task, concurrency } => {
-                            tasks.push((task, concurrency));
-                        }
-                        RegistrationItem::Workflow { id, steps } => {
-                            workflows.push(WorkflowDefinition::new(id, steps));
-                        }
+            }
+        }
+        let engines: Vec<_> = projects.iter().map(|(engine, _)| engine.clone()).collect();
+        let drain_all = || async {
+            for engine in &engines {
+                let _ = engine.client.drain().await;
+            }
+        };
+        if let Some(error) = failure {
+            drain_all().await;
+            return Err(error);
+        }
+
+        // Register the workflows and create all consumers before any poller starts.
+        let mut consumers = Vec::new();
+        for (engine, project) in projects {
+            let mut tasks = Vec::new();
+            let mut workflows = Vec::new();
+            for registration in project.registrations {
+                match registration.item {
+                    RegistrationItem::Task { task, concurrency } => {
+                        tasks.push((task, concurrency));
+                    }
+                    RegistrationItem::Workflow { id, steps } => {
+                        workflows.push(WorkflowDefinition::new(id, steps));
                     }
                 }
-                register_workflows(&engine, &project.id, workflows).await?;
-                start_pollers(&engine, &project.id, tasks, &mut pollers).await?;
             }
-            Ok::<_, WorkerError>(())
+            let created = async {
+                register_workflows(&engine, &project.id, workflows).await?;
+                create_consumers(&engine, &project.id, tasks).await
+            }
+            .await;
+            match created {
+                Ok(created) => consumers.extend(created),
+                Err(error) => {
+                    drain_all().await;
+                    return Err(error);
+                }
+            }
         }
-        .await;
 
-        let running = RunningWorker {
+        let pollers = consumers.into_iter().flat_map(spawn_pollers).collect();
+        info!("worker ready");
+        Ok(RunningWorker {
             inner: Arc::new(RunningWorkerInner {
                 engines,
                 stop,
                 log_dispatch,
                 pollers: Mutex::new(Some(pollers)),
             }),
-        };
-        if let Err(error) = started {
-            let _ = running.stop_pollers().await;
-            return Err(error);
-        }
-        info!("worker ready");
-        Ok(running)
+        })
     }
+}
+
+/// Connects `project`, checks its streams, and checks in with the tresle server.
+async fn connect_project(
+    project: Project,
+    config: WorkerConfig,
+    stop: CancellationToken,
+    log_dispatch: Dispatch,
+    skip_check_in: bool,
+) -> Result<(Arc<Engine>, Project), WorkerError> {
+    let connection = &project.connection;
+    info!(
+        "project {}: connecting to {}",
+        project.id,
+        connection.servers.join(", ")
+    );
+    let client = connect(connection).await?;
+    let context = jetstream::new(client.clone());
+    let engine = Arc::new(Engine {
+        client,
+        results_store: project
+            .results_store
+            .clone()
+            .unwrap_or_else(|| Arc::new(NatsResultsStore::new(context.clone()))),
+        history_store: NatsHistoryStore::new(context.clone()),
+        workflow_registry: NatsWorkflowRegistry::new(context.clone()),
+        context,
+        config,
+        stop,
+        log_dispatch,
+    });
+    let checked = async {
+        ensure_streams(
+            &engine.context,
+            connection.stream_mode(),
+            project.results_store.is_none(),
+        )
+        .await?;
+        if !skip_check_in {
+            tresle_results_store::checkin::check_in(
+                &engine.client,
+                &project.id,
+                engine.results_store.as_ref(),
+            )
+            .await?;
+            info!("project {}: checked in", project.id);
+        }
+        Ok::<_, WorkerError>(())
+    }
+    .await;
+    if let Err(error) = checked {
+        let _ = engine.client.drain().await;
+        return Err(error);
+    }
+    Ok((engine, project))
 }
 
 async fn register_workflows(
@@ -183,13 +238,24 @@ async fn register_workflows(
     Ok(())
 }
 
-/// Creates the consumer and the reaper consumer of each task, then starts its pollers.
-async fn start_pollers(
+/// The consumers of one task, ready for its pollers.
+struct TaskConsumers {
+    engine: Arc<Engine>,
+    project: ProjectId,
+    task: ErasedTask,
+    concurrency: usize,
+    name: String,
+    consumer: PullConsumer,
+    reaper: Reaper,
+}
+
+/// Creates or updates the consumer and the reaper consumer of each task.
+async fn create_consumers(
     engine: &Arc<Engine>,
     project: &ProjectId,
     tasks: Vec<(ErasedTask, usize)>,
-    pollers: &mut Vec<JoinHandle<()>>,
-) -> Result<(), WorkerError> {
+) -> Result<Vec<TaskConsumers>, WorkerError> {
+    let mut created = Vec::with_capacity(tasks.len());
     for (task, concurrency) in tasks {
         let name = protocol::task_consumer(project, &task.id, task.version);
         let consumer = upsert_consumer(
@@ -200,36 +266,56 @@ async fn start_pollers(
             task.retry.max_attempts as i64,
         )
         .await?;
-        // The reaper fails the messages of this task that use all their deliveries.
-        let reaper = protocol::reaper_consumer(project, &task.id, task.version);
-        pollers.push(Reaper::start(engine, reaper, &name).await?);
+        let reaper = Reaper::create(engine, project, &task, &name).await?;
         info!(
             "registered task {}/{}@v{} (concurrency {concurrency})",
             project, task.id, task.version
         );
-
-        // Each poller runs one message at a time.
-        for _ in 0..concurrency {
-            let engine = engine.clone();
-            let project = project.clone();
-            let task = task.clone();
-            let consumer = consumer.clone();
-            let name = name.clone();
-            let log_dispatch = engine.log_dispatch.clone();
-            pollers.push(tokio::spawn(
-                async move {
-                    run_poller(engine, name, consumer, move |engine, message| {
-                        let project = project.clone();
-                        let task = task.clone();
-                        async move { execute_task(engine, project, task, message).await }
-                    })
-                    .await;
-                }
-                .with_subscriber(log_dispatch),
-            ));
-        }
+        created.push(TaskConsumers {
+            engine: engine.clone(),
+            project: project.clone(),
+            task,
+            concurrency,
+            name,
+            consumer,
+            reaper,
+        });
     }
-    Ok(())
+    Ok(created)
+}
+
+/// Starts the reaper poller and `concurrency` task pollers. Each poller runs one message at a time.
+fn spawn_pollers(consumers: TaskConsumers) -> Vec<JoinHandle<()>> {
+    let TaskConsumers {
+        engine,
+        project,
+        task,
+        concurrency,
+        name,
+        consumer,
+        reaper,
+    } = consumers;
+    let mut pollers = vec![reaper.spawn()];
+    for _ in 0..concurrency {
+        let engine = engine.clone();
+        let project = project.clone();
+        let task = task.clone();
+        let consumer = consumer.clone();
+        let name = name.clone();
+        let log_dispatch = engine.log_dispatch.clone();
+        pollers.push(tokio::spawn(
+            async move {
+                run_poller(engine, name, consumer, move |engine, message| {
+                    let project = project.clone();
+                    let task = task.clone();
+                    async move { execute_task(engine, project, task, message).await }
+                })
+                .await;
+            }
+            .with_subscriber(log_dispatch),
+        ));
+    }
+    pollers
 }
 
 #[derive(Clone)]
