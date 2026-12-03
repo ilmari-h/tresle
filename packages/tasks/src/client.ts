@@ -1,16 +1,24 @@
-import { jetstream, jetstreamManager, type JetStreamClient } from "@nats-io/jetstream";
+import {
+  jetstream,
+  jetstreamManager,
+  type JetStreamClient,
+  type JetStreamManager,
+} from "@nats-io/jetstream";
 import { connect, type NatsConnection, type NodeConnectionOptions } from "@nats-io/transport-node";
 import { nanoid } from "nanoid";
 import {
   assertValidRunId,
-  encodeJson,
+  assertValidVersion,
   ensureStreams,
   makeTriggerHeaders,
   msgIds,
   readHistory,
+  readWorkflowDefinition,
   subjects,
   type HistoryKey,
   type HistoryRecord,
+  type WorkflowDefinition,
+  type WorkflowStep,
 } from "./internal.ts";
 import type { StandardSchemaV1 } from "@standard-schema/spec";
 import type { AnyTask } from "./task.ts";
@@ -41,12 +49,17 @@ export interface Client {
     input: TriggerInput<T>,
     opts?: TriggerOptions,
   ): Promise<TriggerResult>;
-  /** Triggers a task by ID without local schema validation. */
-  triggerTask(id: string, input: unknown, opts?: TriggerOptions): Promise<TriggerResult>;
-  /** Triggers a registered workflow by ID and first task ID without local schema validation. */
+  /** Triggers a task by ID and version without local schema validation. */
+  triggerTask(
+    id: string,
+    version: number,
+    input: unknown,
+    opts?: TriggerOptions,
+  ): Promise<TriggerResult>;
+  /** Triggers a workflow by ID and version without local schema validation. A worker must register this version. */
   triggerWorkflow(
     workflowId: string,
-    firstTaskId: string,
+    version: string,
     input: unknown,
     opts?: TriggerOptions,
   ): Promise<TriggerResult>;
@@ -75,10 +88,12 @@ export function fromConnection(
   const manager = () => (jsm ??= jetstreamManager(nc));
   return {
     connection: nc,
-    trigger: (target, input, triggerOpts) => trigger(js, target, input, triggerOpts),
-    triggerTask: (id, input, triggerOpts) => triggerTaskById(js, id, input, triggerOpts),
-    triggerWorkflow: (workflowId, firstTaskId, input, triggerOpts) =>
-      triggerWorkflowById(js, workflowId, firstTaskId, input, triggerOpts),
+    trigger: async (target, input, triggerOpts) =>
+      trigger(js, await manager(), target, input, triggerOpts),
+    triggerTask: (id, version, input, triggerOpts) =>
+      triggerTaskById(js, id, version, input, triggerOpts),
+    triggerWorkflow: async (workflowId, version, input, triggerOpts) =>
+      triggerWorkflowById(js, await manager(), workflowId, version, input, triggerOpts),
     getHistory: async (runId, key) => readHistory(await manager(), runId, key),
     close: async () => {
       if (opts.ownsConnection) await nc.drain();
@@ -88,16 +103,30 @@ export function fromConnection(
 
 async function triggerWorkflowById(
   js: JetStreamClient,
+  jsm: JetStreamManager,
   workflowId: string,
-  firstTaskId: string,
+  version: string,
   input: unknown,
   opts: TriggerOptions = {},
 ): Promise<TriggerResult> {
   const runId = opts.runId ?? nanoid();
   assertValidRunId(runId);
   assertTriggerId("workflow", workflowId);
-  assertTriggerId("task", firstTaskId);
-  return publishWorkflowStart(js, workflowId, firstTaskId, input, runId);
+  const first = (await registeredDefinition(jsm, workflowId, version)).steps[0];
+  if (!first) throw new Error(`workflow "${workflowId}" has no steps`);
+  return publishWorkflowStart(js, workflowId, version, first, input, runId);
+}
+
+async function registeredDefinition(
+  jsm: JetStreamManager,
+  workflowId: string,
+  version: string,
+): Promise<WorkflowDefinition> {
+  const definition = await readWorkflowDefinition(jsm, workflowId, version);
+  if (!definition) {
+    throw new Error(`workflow "${workflowId}" version ${version} is not registered by any worker`);
+  }
+  return definition;
 }
 
 function assertTriggerId(kind: "task" | "workflow", id: string): void {
@@ -107,21 +136,28 @@ function assertTriggerId(kind: "task" | "workflow", id: string): void {
 async function triggerTaskById(
   js: JetStreamClient,
   id: string,
+  version: number,
   input: unknown,
   opts: TriggerOptions = {},
 ): Promise<TriggerResult> {
   const runId = opts.runId ?? nanoid();
   assertValidRunId(runId);
   assertTriggerId("task", id);
-  const ack = await js.publish(subjects.task(id), encodeJson({ input }), {
-    msgID: msgIds.step(runId, 0),
-    headers: makeTriggerHeaders(runId),
-  });
+  assertValidVersion(`task "${id}"`, version);
+  const ack = await js.publish(
+    subjects.task(id, version),
+    encodeJson(`task "${id}" input`, { input }),
+    {
+      msgID: msgIds.step(runId, 0),
+      headers: makeTriggerHeaders(runId),
+    },
+  );
   return { runId, enqueued: !ack.duplicate };
 }
 
 async function trigger(
   js: JetStreamClient,
+  jsm: JetStreamManager,
   target: Triggerable,
   input: unknown,
   opts: TriggerOptions = {},
@@ -133,26 +169,59 @@ async function trigger(
   await validateInput(first.id, first.input, input);
 
   if (target.kind === "task") {
-    const ack = await js.publish(subjects.task(target.id), encodeJson({ input }), {
-      msgID: msgIds.step(runId, 0),
-      headers: makeTriggerHeaders(runId),
-    });
+    const ack = await js.publish(
+      subjects.task(target.id, target.version),
+      encodeJson(`task "${target.id}" input`, { input }),
+      {
+        msgID: msgIds.step(runId, 0),
+        headers: makeTriggerHeaders(runId),
+      },
+    );
     return { runId, enqueued: !ack.duplicate };
   }
 
-  return publishWorkflowStart(js, target.id, first.id, input, runId);
+  await registeredDefinition(jsm, target.id, target.version);
+  return publishWorkflowStart(
+    js,
+    target.id,
+    target.version,
+    { taskId: first.id, taskVersion: first.version },
+    input,
+    runId,
+  );
 }
 
 async function publishWorkflowStart(
   js: JetStreamClient,
   workflowId: string,
-  firstTaskId: string,
+  version: string,
+  first: Pick<WorkflowStep, "taskId" | "taskVersion">,
   input: unknown,
   runId: string,
 ): Promise<TriggerResult> {
-  const ack = await js.publish(subjects.task(firstTaskId), encodeJson({ input }), {
-    msgID: msgIds.step(runId, 0),
-    headers: makeTriggerHeaders(runId, workflowId),
-  });
+  const ack = await js.publish(
+    subjects.task(first.taskId, first.taskVersion),
+    encodeJson(`workflow "${workflowId}" input`, { input }),
+    {
+      msgID: msgIds.step(runId, 0),
+      headers: makeTriggerHeaders(runId, { id: workflowId, version }),
+    },
+  );
   return { runId, enqueued: !ack.duplicate };
+}
+
+const encoder = new TextEncoder();
+
+/** Throws for a `BigInt`, a circular reference, or a `toJSON` that throws. */
+function encodeJson(label: string, value: unknown): Uint8Array {
+  let json: string;
+  try {
+    json = JSON.stringify(value ?? null);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new Error(`${label}: the value cannot be serialized to JSON: ${reason}`, {
+      cause: error,
+    });
+  }
+  return encoder.encode(json);
 }

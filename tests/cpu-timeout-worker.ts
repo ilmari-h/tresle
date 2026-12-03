@@ -5,6 +5,7 @@ import { z } from "zod";
 const [taskId, servers] = process.argv.slice(2);
 const cpuTask = task({
   id: taskId!,
+  version: 1,
   input: z.object({}),
   timeoutMs: 1000,
   retry: { maxAttempts: 3 },

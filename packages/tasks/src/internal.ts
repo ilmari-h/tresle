@@ -3,28 +3,28 @@ import {
   JetStreamApiError,
   RetentionPolicy,
   StorageType,
-  type JetStreamClient,
   type JetStreamManager,
 } from "@nats-io/jetstream";
 import { headers as natsHeaders, nanos, type MsgHdrs } from "@nats-io/transport-node";
 import { urlAlphabet } from "nanoid";
+import { createHash } from "node:crypto";
 
 export const TASKS_STREAM = "TRESLE_TASKS";
 export const HISTORY_STREAM = "TRESLE_HISTORY";
 export const RESULTS_STREAM = "TRESLE_RESULTS";
-export const PLANS_STREAM = "TRESLE_PLANS";
+export const WORKFLOWS_STREAM = "TRESLE_WORKFLOWS";
 export const ADVISORIES_STREAM = "TRESLE_ADVISORIES";
-export const REAPER_CONSUMER = "reaper";
 
 export const Header = {
   RunId: "Tresle-Run-Id",
   Step: "Tresle-Step",
   WorkflowId: "Tresle-Workflow",
   WorkflowStart: "Tresle-Workflow-Start",
+  WorkflowVersion: "Tresle-Workflow-Version",
 } as const;
 
 export const subjects = {
-  task: (taskId: string) => `tresle.task.${taskId}`,
+  task: (taskId: string, version: number) => `tresle.task.${taskId}.${version}`,
   history: (runId: string, key: HistoryKey) => {
     assertValidRunId(runId);
     return `tresle.history.${runId}.${key}`;
@@ -34,9 +34,10 @@ export const subjects = {
     assertValidExecutionId(key.executionId);
     return `tresle.result.${key.runId}.${key.executionId}`;
   },
-  plan: (runId: string) => {
-    assertValidRunId(runId);
-    return `tresle.plan.${runId}`;
+  workflow: (workflowId: string, version: string) => {
+    assertValidId("workflow id", workflowId);
+    assertValidId("workflow version", version);
+    return `tresle.workflow.${workflowId}.${version}`;
   },
   event: (runId: string, eventId: string) => {
     assertValidRunId(runId);
@@ -52,10 +53,6 @@ export interface ResultKey {
   runId: string;
   executionId: string;
 }
-
-export const consumerNames = {
-  task: (taskId: string) => `task_${taskId}`,
-};
 
 export const msgIds = {
   step: (runId: string, step: number) => `${runId}:${step}`,
@@ -95,12 +92,10 @@ export const DEFAULT_STREAMS: readonly StreamConfig[] = [
     duplicate_window: nanos(DAY_MS),
   },
   {
-    name: PLANS_STREAM,
-    subjects: ["tresle.plan.>"],
+    name: WORKFLOWS_STREAM,
+    subjects: ["tresle.workflow.>"],
     retention: RetentionPolicy.Limits,
     storage: StorageType.File,
-    max_age: nanos(8 * DAY_MS),
-    duplicate_window: nanos(DAY_MS),
   },
   {
     name: ADVISORIES_STREAM,
@@ -174,6 +169,14 @@ export function assertValidId(kind: string, value: string): void {
   }
 }
 
+export function assertValidVersion(owner: string, version: number): void {
+  if (!Number.isInteger(version) || version < 1 || version > 0xffff_ffff) {
+    throw new Error(
+      `${owner}: version must be an integer from 1 to ${0xffff_ffff}, got ${version}`,
+    );
+  }
+}
+
 export function assertValidRunId(runId: string): void {
   assertValidId("run id", runId);
 }
@@ -182,21 +185,12 @@ export function assertValidExecutionId(executionId: string): void {
   assertValidId("execution id", executionId);
 }
 
-export interface TaskMessage {
-  input: unknown;
-}
-
-export interface StepHeaders {
-  runId: string;
-  step: number;
-  workflowId?: string;
-  workflowStart?: string;
-}
-
 export interface RunTaskNode {
   nodeId: string;
   step: number;
   taskId: string;
+  taskVersion: number;
+  workflowVersion?: string;
   parentWorkflowId?: string;
   workflowPath?: string[];
   parentNodeId?: string;
@@ -214,6 +208,7 @@ export type ExecutionEvent =
   | (EventBase & {
       type: "workflow_started";
       workflowId: string;
+      workflowVersion: string;
       workflowPath: string[];
       parentNodeId?: string;
       input: unknown;
@@ -221,56 +216,20 @@ export type ExecutionEvent =
   | (EventBase & { type: "workflow_completed"; workflowId: string })
   | (EventBase & { type: "workflow_failed"; workflowId: string; failedNodeId?: string });
 
-export function makeHeaders(h: StepHeaders): MsgHdrs {
-  assertValidRunId(h.runId);
-  const hdrs = natsHeaders();
-  hdrs.set(Header.RunId, h.runId);
-  hdrs.set(Header.Step, String(h.step));
-  if (h.workflowId) hdrs.set(Header.WorkflowId, h.workflowId);
-  if (h.workflowStart) hdrs.set(Header.WorkflowStart, h.workflowStart);
-  return hdrs;
-}
-
-export function makeTriggerHeaders(runId: string, workflowId?: string): MsgHdrs {
+export function makeTriggerHeaders(
+  runId: string,
+  workflow?: { id: string; version: string },
+): MsgHdrs {
   assertValidRunId(runId);
   const hdrs = natsHeaders();
   hdrs.set(Header.RunId, runId);
-  if (workflowId) {
-    assertValidId("workflow id", workflowId);
-    hdrs.set(Header.WorkflowStart, workflowId);
+  if (workflow) {
+    assertValidId("workflow id", workflow.id);
+    assertValidId("workflow version", workflow.version);
+    hdrs.set(Header.WorkflowStart, workflow.id);
+    hdrs.set(Header.WorkflowVersion, workflow.version);
   }
   return hdrs;
-}
-
-export function readHeaders(hdrs: MsgHdrs | undefined): StepHeaders {
-  const runId = hdrs?.get(Header.RunId);
-  const step = Number(hdrs?.get(Header.Step) ?? "0");
-  if (!runId || !Number.isInteger(step) || step < 0) {
-    throw new Error(`message has no valid ${Header.RunId} or ${Header.Step} header`);
-  }
-  assertValidRunId(runId);
-  const workflowId = readWorkflowId(hdrs?.get(Header.WorkflowId));
-  const workflowStart = readWorkflowId(hdrs?.get(Header.WorkflowStart));
-  if (workflowId && workflowStart) {
-    throw new Error("ambiguous headers");
-  }
-  if (workflowId && step === 0) {
-    throw new Error("a workflow continuation cannot use step zero");
-  }
-  return { runId, step, workflowId, workflowStart };
-}
-
-function readWorkflowId(value: string | undefined): string | undefined {
-  if (!value) return undefined;
-  assertValidId("workflow id", value);
-  return value;
-}
-
-const encoder = new TextEncoder();
-
-export function encodeJson(value: unknown): Uint8Array {
-  // TODO Safety?
-  return encoder.encode(JSON.stringify(value ?? null));
 }
 
 export type TaskResult =
@@ -300,15 +259,37 @@ export interface ResultReceipt {
   node?: RunTaskNode;
 }
 
-export async function readReceipt(
+export interface WorkflowStep {
+  taskId: string;
+  taskVersion: number;
+  workflowPath: readonly string[];
+}
+
+export interface WorkflowDefinition {
+  workflowId: string;
+  version: string;
+  steps: WorkflowStep[];
+}
+
+export const WORKFLOW_VERSION_LENGTH = 16;
+
+/** The worker hashes the same bytes. Keep the key order of each step. */
+export function workflowVersion(steps: readonly WorkflowStep[]): string {
+  const canonical = JSON.stringify(
+    steps.map(({ taskId, taskVersion, workflowPath }) => ({ taskId, taskVersion, workflowPath })),
+  );
+  return createHash("sha256").update(canonical).digest("hex").slice(0, WORKFLOW_VERSION_LENGTH);
+}
+
+export async function readWorkflowDefinition(
   jsm: JetStreamManager,
-  runId: string,
-  key: HistoryKey,
-): Promise<ResultReceipt | undefined> {
-  const stored = await jsm.streams.getMessage(HISTORY_STREAM, {
-    last_by_subj: subjects.history(runId, key),
+  workflowId: string,
+  version: string,
+): Promise<WorkflowDefinition | undefined> {
+  const stored = await jsm.streams.getMessage(WORKFLOWS_STREAM, {
+    last_by_subj: subjects.workflow(workflowId, version),
   });
-  return stored ? stored.json<ResultReceipt>() : undefined;
+  return stored ? stored.json<WorkflowDefinition>() : undefined;
 }
 
 export async function readResult(
@@ -329,76 +310,5 @@ export async function readHistory(
   return readResult(jsm, { runId, executionId: String(key) });
 }
 
-/**
- * Writes the record only if the key has no record yet.
- * Returns the record that is in the stream after the call: this one, or the one that won.
- */
-export async function writeHistoryOnce(
-  js: JetStreamClient,
-  jsm: JetStreamManager,
-  runId: string,
-  key: HistoryKey,
-  record: HistoryRecord,
-): Promise<{ written: boolean; record: HistoryRecord }> {
-  try {
-    await js.publish(subjects.result({ runId, executionId: String(key) }), encodeJson(record), {
-      expect: { lastSubjectSequence: 0 },
-    });
-    return { written: true, record };
-  } catch (err) {
-    if (
-      err instanceof JetStreamApiError &&
-      err.code === JetStreamApiCodes.StreamWrongLastSequence
-    ) {
-      const existing = await readHistory(jsm, runId, key);
-      if (existing) return { written: false, record: existing };
-    }
-    throw err;
-  }
-}
-
-export async function writeReceiptOnce(
-  js: JetStreamClient,
-  jsm: JetStreamManager,
-  runId: string,
-  key: HistoryKey,
-  receipt: ResultReceipt,
-): Promise<{ written: boolean; receipt: ResultReceipt }> {
-  try {
-    await js.publish(subjects.history(runId, key), encodeJson(receipt), {
-      expect: { lastSubjectSequence: 0 },
-    });
-    return { written: true, receipt };
-  } catch (err) {
-    if (
-      err instanceof JetStreamApiError &&
-      err.code === JetStreamApiCodes.StreamWrongLastSequence
-    ) {
-      const existing = await readReceipt(jsm, runId, key);
-      if (existing) return { written: false, receipt: existing };
-    }
-    throw err;
-  }
-}
-
-export async function appendExecutionEvent(
-  js: JetStreamClient,
-  event: ExecutionEvent,
-): Promise<void> {
-  try {
-    await js.publish(subjects.event(event.runId, event.eventId), encodeJson(event), {
-      expect: { lastSubjectSequence: 0 },
-    });
-  } catch (err) {
-    if (
-      err instanceof JetStreamApiError &&
-      err.code === JetStreamApiCodes.StreamWrongLastSequence
-    ) {
-      return;
-    }
-    throw err;
-  }
-}
-
 export { isNonRetryable } from "./errors.ts";
-export { retryDelayMs, validateInput } from "./task.ts";
+export { validateInput } from "./task.ts";

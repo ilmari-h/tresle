@@ -1,16 +1,16 @@
 [
   {
-    "ack": "task_add",
+    "ack": "task_add_v1",
     "body": "+ACK",
     "delivery": 1
   },
   {
-    "ack": "task_add",
+    "ack": "task_add_v1",
     "body": "+ACK",
     "delivery": 1
   },
   {
-    "ack": "task_double",
+    "ack": "task_double_v1",
     "body": "+ACK",
     "delivery": 1
   },
@@ -23,11 +23,13 @@
         "parentWorkflowId": "inner",
         "step": 0,
         "taskId": "add",
+        "taskVersion": 1,
         "workflowPath": [
           "outer",
           "middle",
           "inner"
-        ]
+        ],
+        "workflowVersion": "$WORKFLOW_VERSION"
       },
       "status": "completed"
     },
@@ -46,10 +48,12 @@
         "parentWorkflowId": "middle",
         "step": 1,
         "taskId": "double",
+        "taskVersion": 1,
         "workflowPath": [
           "outer",
           "middle"
-        ]
+        ],
+        "workflowVersion": "$WORKFLOW_VERSION"
       },
       "status": "completed"
     },
@@ -68,9 +72,11 @@
         "parentWorkflowId": "outer",
         "step": 2,
         "taskId": "add",
+        "taskVersion": 1,
         "workflowPath": [
           "outer"
-        ]
+        ],
+        "workflowVersion": "$WORKFLOW_VERSION"
       },
       "status": "completed"
     },
@@ -90,11 +96,13 @@
         "parentWorkflowId": "inner",
         "step": 0,
         "taskId": "add",
+        "taskVersion": 1,
         "workflowPath": [
           "outer",
           "middle",
           "inner"
-        ]
+        ],
+        "workflowVersion": "$WORKFLOW_VERSION"
       },
       "runId": "run",
       "type": "task_started"
@@ -116,10 +124,12 @@
         "parentWorkflowId": "middle",
         "step": 1,
         "taskId": "double",
+        "taskVersion": 1,
         "workflowPath": [
           "outer",
           "middle"
-        ]
+        ],
+        "workflowVersion": "$WORKFLOW_VERSION"
       },
       "runId": "run",
       "type": "task_started"
@@ -141,9 +151,11 @@
         "parentWorkflowId": "outer",
         "step": 2,
         "taskId": "add",
+        "taskVersion": 1,
         "workflowPath": [
           "outer"
-        ]
+        ],
+        "workflowVersion": "$WORKFLOW_VERSION"
       },
       "runId": "run",
       "type": "task_started"
@@ -176,55 +188,13 @@
       "workflowId": "outer",
       "workflowPath": [
         "outer"
-      ]
+      ],
+      "workflowVersion": "$WORKFLOW_VERSION"
     },
     "headers": {
       "Nats-Expected-Last-Subject-Sequence": "0"
     },
     "subject": "tresle.history.run.event.run:outer:workflow_started"
-  },
-  {
-    "body": {
-      "nodes": [
-        {
-          "nodeId": "run:0",
-          "parentWorkflowId": "inner",
-          "step": 0,
-          "taskId": "add",
-          "workflowPath": [
-            "outer",
-            "middle",
-            "inner"
-          ]
-        },
-        {
-          "nodeId": "run:1",
-          "parentNodeId": "run:0",
-          "parentWorkflowId": "middle",
-          "step": 1,
-          "taskId": "double",
-          "workflowPath": [
-            "outer",
-            "middle"
-          ]
-        },
-        {
-          "nodeId": "run:2",
-          "parentNodeId": "run:1",
-          "parentWorkflowId": "outer",
-          "step": 2,
-          "taskId": "add",
-          "workflowPath": [
-            "outer"
-          ]
-        }
-      ],
-      "workflowId": "outer"
-    },
-    "headers": {
-      "Nats-Expected-Last-Subject-Sequence": "0"
-    },
-    "subject": "tresle.plan.run"
   },
   {
     "body": {
@@ -236,11 +206,13 @@
         "parentWorkflowId": "inner",
         "step": 0,
         "taskId": "add",
+        "taskVersion": 1,
         "workflowPath": [
           "outer",
           "middle",
           "inner"
-        ]
+        ],
+        "workflowVersion": "$WORKFLOW_VERSION"
       },
       "output": 2,
       "status": "completed"
@@ -261,10 +233,12 @@
         "parentWorkflowId": "middle",
         "step": 1,
         "taskId": "double",
+        "taskVersion": 1,
         "workflowPath": [
           "outer",
           "middle"
-        ]
+        ],
+        "workflowVersion": "$WORKFLOW_VERSION"
       },
       "output": 4,
       "status": "completed"
@@ -285,9 +259,11 @@
         "parentWorkflowId": "outer",
         "step": 2,
         "taskId": "add",
+        "taskVersion": 1,
         "workflowPath": [
           "outer"
-        ]
+        ],
+        "workflowVersion": "$WORKFLOW_VERSION"
       },
       "output": 5,
       "status": "completed"
@@ -304,9 +280,10 @@
     "headers": {
       "Nats-Msg-Id": "run:0",
       "Tresle-Run-Id": "run",
-      "Tresle-Workflow-Start": "outer"
+      "Tresle-Workflow-Start": "outer",
+      "Tresle-Workflow-Version": "$WORKFLOW_VERSION"
     },
-    "subject": "tresle.task.add"
+    "subject": "tresle.task.add.1"
   },
   {
     "body": null,
@@ -314,9 +291,10 @@
       "Nats-Msg-Id": "run:2",
       "Tresle-Run-Id": "run",
       "Tresle-Step": "2",
-      "Tresle-Workflow": "outer"
+      "Tresle-Workflow": "outer",
+      "Tresle-Workflow-Version": "$WORKFLOW_VERSION"
     },
-    "subject": "tresle.task.add"
+    "subject": "tresle.task.add.1"
   },
   {
     "body": null,
@@ -324,8 +302,45 @@
       "Nats-Msg-Id": "run:1",
       "Tresle-Run-Id": "run",
       "Tresle-Step": "1",
-      "Tresle-Workflow": "outer"
+      "Tresle-Workflow": "outer",
+      "Tresle-Workflow-Version": "$WORKFLOW_VERSION"
     },
-    "subject": "tresle.task.double"
+    "subject": "tresle.task.double.1"
+  },
+  {
+    "body": {
+      "steps": [
+        {
+          "taskId": "add",
+          "taskVersion": 1,
+          "workflowPath": [
+            "outer",
+            "middle",
+            "inner"
+          ]
+        },
+        {
+          "taskId": "double",
+          "taskVersion": 1,
+          "workflowPath": [
+            "outer",
+            "middle"
+          ]
+        },
+        {
+          "taskId": "add",
+          "taskVersion": 1,
+          "workflowPath": [
+            "outer"
+          ]
+        }
+      ],
+      "version": "$WORKFLOW_VERSION",
+      "workflowId": "outer"
+    },
+    "headers": {
+      "Nats-Expected-Last-Subject-Sequence": "0"
+    },
+    "subject": "tresle.workflow.outer.$WORKFLOW_VERSION"
   }
 ]

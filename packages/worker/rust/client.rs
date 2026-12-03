@@ -1,11 +1,12 @@
 use crate::{
     RunId,
-    config::WorkerConfig,
+    config::ConnectionConfig,
     error::WorkerError,
+    nats::{connect, ensure_streams},
     protocol,
     result_store::{NatsResultsStore, ResultKey, ResultsStore, TaskResult},
     task::Triggerable,
-    worker::{connect, ensure_streams},
+    workflow_registry::NatsWorkflowRegistry,
 };
 use async_nats::jetstream::{self, message::PublishMessage};
 use bytes::Bytes;
@@ -17,6 +18,7 @@ pub struct Client {
     connection: async_nats::Client,
     jetstream: jetstream::Context,
     results_store: Arc<dyn ResultsStore>,
+    workflow_registry: NatsWorkflowRegistry,
 }
 
 #[derive(Clone, Debug)]
@@ -26,16 +28,18 @@ pub struct TriggerResult {
 }
 
 impl Client {
-    pub async fn connect(config: WorkerConfig) -> Result<Self, WorkerError> {
+    pub async fn connect(config: ConnectionConfig) -> Result<Self, WorkerError> {
         config.validate().map_err(WorkerError::Config)?;
         let connection = connect(&config).await?;
         let jetstream = jetstream::new(connection.clone());
         ensure_streams(&jetstream, config.stream_mode(), true).await?;
         let results_store = Arc::new(NatsResultsStore::new(jetstream.clone()));
+        let workflow_registry = NatsWorkflowRegistry::new(jetstream.clone());
         Ok(Self {
             connection,
             jetstream,
             results_store,
+            workflow_registry,
         })
     }
 
@@ -49,25 +53,43 @@ impl Client {
     }
 
     /// A second trigger with the same run id does not enqueue the run again.
+    /// A workflow trigger fails when no worker registered this version of the workflow.
     pub async fn trigger_with_run_id<I: Serialize>(
         &self,
         target: &impl Triggerable<I>,
         input: I,
         run_id: RunId,
     ) -> Result<TriggerResult, WorkerError> {
-        let first = target
+        let (first, version) = target
             .first_task()
             .ok_or_else(|| WorkerError::Registration("a workflow has no tasks".into()))?;
+        let workflow = target.workflow();
+        if let Some((workflow_id, version)) = &workflow
+            && self
+                .workflow_registry
+                .get(workflow_id, version)
+                .await?
+                .is_none()
+        {
+            return Err(WorkerError::Registration(format!(
+                "workflow \"{workflow_id}\" version {version} is not registered by any worker"
+            )));
+        }
         let payload = Bytes::from(
             serde_json::to_vec(&json!({ "input": input })).map_err(WorkerError::protocol)?,
         );
         let publish = PublishMessage::build()
             .payload(payload)
-            .headers(protocol::trigger_headers(&run_id, target.workflow_id()))
+            .headers(protocol::trigger_headers(
+                &run_id,
+                workflow
+                    .as_ref()
+                    .map(|(workflow_id, version)| (*workflow_id, version)),
+            ))
             .message_id(format!("{run_id}:0"));
         let ack = self
             .jetstream
-            .send_publish(protocol::task_subject(first), publish)
+            .send_publish(protocol::task_subject(first, version), publish)
             .await
             .map_err(WorkerError::nats)?
             .await

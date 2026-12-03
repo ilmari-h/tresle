@@ -1,11 +1,11 @@
 [
   {
-    "ack": "task_add",
+    "ack": "task_add_v1",
     "body": "+ACK",
     "delivery": 1
   },
   {
-    "ack": "task_double",
+    "ack": "task_double_v1",
     "body": "+ACK",
     "delivery": 1
   },
@@ -18,9 +18,11 @@
         "parentWorkflowId": "wf",
         "step": 0,
         "taskId": "add",
+        "taskVersion": 1,
         "workflowPath": [
           "wf"
-        ]
+        ],
+        "workflowVersion": "$WORKFLOW_VERSION"
       },
       "status": "completed"
     },
@@ -39,9 +41,11 @@
         "parentWorkflowId": "wf",
         "step": 1,
         "taskId": "double",
+        "taskVersion": 1,
         "workflowPath": [
           "wf"
-        ]
+        ],
+        "workflowVersion": "$WORKFLOW_VERSION"
       },
       "status": "completed"
     },
@@ -61,9 +65,11 @@
         "parentWorkflowId": "wf",
         "step": 0,
         "taskId": "add",
+        "taskVersion": 1,
         "workflowPath": [
           "wf"
-        ]
+        ],
+        "workflowVersion": "$WORKFLOW_VERSION"
       },
       "runId": "run",
       "type": "task_started"
@@ -85,9 +91,11 @@
         "parentWorkflowId": "wf",
         "step": 1,
         "taskId": "double",
+        "taskVersion": 1,
         "workflowPath": [
           "wf"
-        ]
+        ],
+        "workflowVersion": "$WORKFLOW_VERSION"
       },
       "runId": "run",
       "type": "task_started"
@@ -120,42 +128,13 @@
       "workflowId": "wf",
       "workflowPath": [
         "wf"
-      ]
+      ],
+      "workflowVersion": "$WORKFLOW_VERSION"
     },
     "headers": {
       "Nats-Expected-Last-Subject-Sequence": "0"
     },
     "subject": "tresle.history.run.event.run:wf:workflow_started"
-  },
-  {
-    "body": {
-      "nodes": [
-        {
-          "nodeId": "run:0",
-          "parentWorkflowId": "wf",
-          "step": 0,
-          "taskId": "add",
-          "workflowPath": [
-            "wf"
-          ]
-        },
-        {
-          "nodeId": "run:1",
-          "parentNodeId": "run:0",
-          "parentWorkflowId": "wf",
-          "step": 1,
-          "taskId": "double",
-          "workflowPath": [
-            "wf"
-          ]
-        }
-      ],
-      "workflowId": "wf"
-    },
-    "headers": {
-      "Nats-Expected-Last-Subject-Sequence": "0"
-    },
-    "subject": "tresle.plan.run"
   },
   {
     "body": {
@@ -167,9 +146,11 @@
         "parentWorkflowId": "wf",
         "step": 0,
         "taskId": "add",
+        "taskVersion": 1,
         "workflowPath": [
           "wf"
-        ]
+        ],
+        "workflowVersion": "$WORKFLOW_VERSION"
       },
       "output": 2,
       "status": "completed"
@@ -190,9 +171,11 @@
         "parentWorkflowId": "wf",
         "step": 1,
         "taskId": "double",
+        "taskVersion": 1,
         "workflowPath": [
           "wf"
-        ]
+        ],
+        "workflowVersion": "$WORKFLOW_VERSION"
       },
       "output": 4,
       "status": "completed"
@@ -209,9 +192,10 @@
     "headers": {
       "Nats-Msg-Id": "run:0",
       "Tresle-Run-Id": "run",
-      "Tresle-Workflow-Start": "wf"
+      "Tresle-Workflow-Start": "wf",
+      "Tresle-Workflow-Version": "$WORKFLOW_VERSION"
     },
-    "subject": "tresle.task.add"
+    "subject": "tresle.task.add.1"
   },
   {
     "body": null,
@@ -219,8 +203,35 @@
       "Nats-Msg-Id": "run:1",
       "Tresle-Run-Id": "run",
       "Tresle-Step": "1",
-      "Tresle-Workflow": "wf"
+      "Tresle-Workflow": "wf",
+      "Tresle-Workflow-Version": "$WORKFLOW_VERSION"
     },
-    "subject": "tresle.task.double"
+    "subject": "tresle.task.double.1"
+  },
+  {
+    "body": {
+      "steps": [
+        {
+          "taskId": "add",
+          "taskVersion": 1,
+          "workflowPath": [
+            "wf"
+          ]
+        },
+        {
+          "taskId": "double",
+          "taskVersion": 1,
+          "workflowPath": [
+            "wf"
+          ]
+        }
+      ],
+      "version": "$WORKFLOW_VERSION",
+      "workflowId": "wf"
+    },
+    "headers": {
+      "Nats-Expected-Last-Subject-Sequence": "0"
+    },
+    "subject": "tresle.workflow.wf.$WORKFLOW_VERSION"
   }
 ]

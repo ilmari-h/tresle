@@ -43,6 +43,7 @@ const emailApi = {
 
 export const fetchOrder = task({
   id: "fetch-order",
+  version: 1,
   input: z.object({ orderId: z.string() }),
   run: async ({ orderId }, ctx) => {
     ctx.info(`fetching order ${orderId}`);
@@ -52,6 +53,7 @@ export const fetchOrder = task({
 
 export const reserveInventory = task({
   id: "reserve-inventory",
+  version: 1,
   input: order,
   run: async (input, ctx) => {
     ctx.info(`reserving ${input.items.length} items`);
@@ -62,6 +64,7 @@ export const reserveInventory = task({
 
 export const sendConfirmation = task({
   id: "send-confirmation",
+  version: 1,
   input: reservedOrder,
   run: async (input, ctx) => {
     ctx.info(`emailing ${input.customerEmail}`);

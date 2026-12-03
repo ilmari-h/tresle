@@ -10,6 +10,7 @@ import type {
 } from "./task.ts";
 import type { StandardSchemaV1 } from "@standard-schema/spec";
 import { assertValidId, makeChain, tasksOf } from "./task.ts";
+import { workflowVersion } from "./internal.ts";
 
 export interface Workflow<
   Id extends string = string,
@@ -18,6 +19,8 @@ export interface Workflow<
 > {
   readonly kind: "workflow";
   readonly id: Id;
+  /** Changes when the order of the steps or the version of a step changes. */
+  readonly version: string;
   readonly input: S;
   readonly steps: readonly AnyTask[];
   readonly tasks: readonly WorkflowTask[];
@@ -47,6 +50,13 @@ export function workflow<const Id extends string, S extends AnySchema, Out>(def:
   return {
     kind: "workflow",
     id: def.id,
+    version: workflowVersion(
+      tasks.map(({ task, workflowPath }) => ({
+        taskId: task.id,
+        taskVersion: task.version,
+        workflowPath,
+      })),
+    ),
     input: first.input as S,
     steps,
     tasks,

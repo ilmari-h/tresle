@@ -59,7 +59,7 @@ async fn a_non_retryable_error_fails_the_task_at_once_and_removes_the_message() 
         json!({ "name": "NonRetryableError", "message": "nope" })
     );
     assert_eq!(run.result(0).await["attempt"], 1);
-    w.assert_idle(bad.id()).await;
+    w.assert_idle(bad.id(), bad.version()).await;
     assert_eq!(calls.get(), 1);
 }
 
@@ -92,7 +92,7 @@ async fn a_trigger_with_the_same_run_id_runs_the_task_one_time() {
 
     w.worker([once.clone().registration(1)]).await;
     run.result(0).await;
-    w.assert_idle(once.id()).await;
+    w.assert_idle(once.id(), once.version()).await;
     assert_eq!(calls.get(), 1);
 }
 
@@ -165,7 +165,7 @@ async fn the_worker_ignores_forged_step_and_node_headers() {
     let node = json!({ "nodeId": format!("{}:9", run.id), "step": 9, "taskId": "forged" });
     headers.insert("Tresle-Node", node.to_string().as_str());
     w.publish(
-        protocol::task_subject(add.id()),
+        protocol::task_subject(add.id(), add.version()),
         headers,
         &json!({ "input": { "a": 2, "b": 3 } }),
         &format!("{}:0", run.id),

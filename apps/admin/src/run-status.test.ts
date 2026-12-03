@@ -60,7 +60,7 @@ describe("run status durations", () => {
   test("reports a directly triggered task as completed", () => {
     const startedAt = "2026-01-01T00:00:00.250Z";
     const finishedAt = "2026-01-01T00:00:01.750Z";
-    const node = { nodeId: "run-1:0", step: 0, taskId: "example-task" };
+    const node = { nodeId: "run-1:0", step: 0, taskId: "example-task", taskVersion: 1 };
     const run = buildRunDetail("run-1", [
       {
         runId: "run-1",

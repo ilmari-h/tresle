@@ -119,7 +119,9 @@ struct Tap {
 }
 
 impl Tap {
-    async fn start(w: &World) -> Self {
+    /// Replaces each of `versions` with `$WORKFLOW_VERSION`. The versions hash the IDs, and the
+    /// IDs contain the suffix.
+    async fn start(w: &World, versions: Vec<String>) -> Self {
         let mut subscriber = w.nats.subscribe(">").await.unwrap();
         w.nats.flush().await.unwrap();
         let entries = Arc::new(Mutex::new(Vec::new()));
@@ -127,7 +129,7 @@ impl Tap {
         let sink = entries.clone();
         tokio::spawn(async move {
             while let Some(message) = subscriber.next().await {
-                if let Some(entry) = normalize(&message, &suffix) {
+                if let Some(entry) = normalize(&message, &suffix, &versions) {
                     sink.lock().unwrap().push(entry);
                 }
             }
@@ -160,7 +162,7 @@ impl Tap {
 
 /// Turns one message into a stable trace entry. Returns `None` for unrelated traffic and
 /// heartbeats.
-fn normalize(message: &async_nats::Message, suffix: &str) -> Option<Value> {
+fn normalize(message: &async_nats::Message, suffix: &str, versions: &[String]) -> Option<Value> {
     let subject = message.subject.as_str();
     let delivery = message
         .reply
@@ -198,7 +200,11 @@ fn normalize(message: &async_nats::Message, suffix: &str) -> Option<Value> {
         } else {
             return None;
         };
-    Some(serde_json::from_str(&entry.to_string().replace(suffix, "")).unwrap())
+    let mut text = entry.to_string();
+    for version in versions {
+        text = text.replace(version.as_str(), "$WORKFLOW_VERSION");
+    }
+    Some(serde_json::from_str(&text.replace(suffix, "")).unwrap())
 }
 
 fn mask_times(value: &mut Value) {
@@ -228,7 +234,28 @@ async fn trace(scenario: &Scenario) -> Vec<Value> {
         parts.insert(spec.name.clone(), Part::Workflow(workflow));
     }
 
-    let tap = Tap::start(&w).await;
+    let versions = parts
+        .values()
+        .filter_map(|part| match part {
+            Part::Workflow(workflow) => Some(workflow.version().to_string()),
+            Part::Task(_) => None,
+        })
+        .collect();
+    let tap = Tap::start(&w, versions).await;
+
+    // The worker registers the workflow before the client can trigger it.
+    let mut registrations = Vec::new();
+    for part in parts.values() {
+        match part {
+            Part::Task(task) => registrations.push(task.clone().registration(1)),
+            Part::Workflow(workflow) if workflow.id().as_str() == w.id(&scenario.target) => {
+                registrations.push(workflow.clone().registration());
+            }
+            Part::Workflow(_) => {}
+        }
+    }
+    w.worker(registrations).await;
+
     let run_id = w.id("run");
     let triggers = if scenario.duplicate { 2 } else { 1 };
     let (run, last_step) = match &parts[&scenario.target] {
@@ -246,18 +273,6 @@ async fn trace(scenario: &Scenario) -> Vec<Value> {
             (w.run(&run_id), workflow_steps(workflow) - 1)
         }
     };
-
-    let mut registrations = Vec::new();
-    for part in parts.into_values() {
-        match part {
-            Part::Task(task) => registrations.push(task.registration(1)),
-            Part::Workflow(workflow) if workflow.id().as_str() == w.id(&scenario.target) => {
-                registrations.push(workflow.registration());
-            }
-            Part::Workflow(_) => {}
-        }
-    }
-    w.worker(registrations).await;
 
     eventually("a terminal result", || async {
         for step in 0..=last_step {

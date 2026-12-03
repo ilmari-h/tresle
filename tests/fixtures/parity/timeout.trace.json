@@ -1,6 +1,6 @@
 [
   {
-    "ack": "task_slow",
+    "ack": "task_slow_v1",
     "body": "+TERM",
     "delivery": 1
   },
@@ -11,7 +11,8 @@
       "node": {
         "nodeId": "run:0",
         "step": 0,
-        "taskId": "slow"
+        "taskId": "slow",
+        "taskVersion": 1
       },
       "status": "failed"
     },
@@ -29,7 +30,8 @@
       "node": {
         "nodeId": "run:0",
         "step": 0,
-        "taskId": "slow"
+        "taskId": "slow",
+        "taskVersion": 1
       },
       "runId": "run",
       "type": "task_started"
@@ -51,7 +53,8 @@
       "node": {
         "nodeId": "run:0",
         "step": 0,
-        "taskId": "slow"
+        "taskId": "slow",
+        "taskVersion": 1
       },
       "status": "failed"
     },
@@ -68,6 +71,6 @@
       "Nats-Msg-Id": "run:0",
       "Tresle-Run-Id": "run"
     },
-    "subject": "tresle.task.slow"
+    "subject": "tresle.task.slow.1"
   }
 ]

@@ -3,8 +3,8 @@ use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, sync::Arc, time::Duration};
 use tokio::sync::Mutex;
 use tresle_worker::{
-    Client, ExecutionId, ResultKey, ResultsStore, ResultsStoreError, RunId, StreamMode, Task,
-    TaskError, TaskOutcome, TaskResult, Worker, WorkerConfig,
+    Client, ConnectionConfig, ExecutionId, ResultKey, ResultsStore, ResultsStoreError, RunId,
+    StreamMode, Task, TaskError, TaskOutcome, TaskResult, Worker, WorkerConfig,
 };
 
 #[derive(Default)]
@@ -50,18 +50,22 @@ async fn double(
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let config = WorkerConfig {
+    let connection = ConnectionConfig {
         servers: vec![std::env::var("NATS_URL").unwrap_or_else(|_| "nats://localhost:4222".into())],
         stream_mode: Some(StreamMode::Create),
         ..Default::default()
     };
-    let task = Task::new("rust-custom-result-store", (), double)?;
+    let config = WorkerConfig {
+        connection: connection.clone(),
+        ..Default::default()
+    };
+    let task = Task::new("rust-custom-result-store", 1, (), double)?;
     let store = Arc::new(MemoryResultsStore::default());
-    let running = Worker::new(config.clone(), vec![task.clone().registration(1)])
+    let running = Worker::new(config, vec![task.clone().registration(1)])
         .with_result_store(store.clone())
         .start()
         .await?;
-    let client = Client::connect(config).await?;
+    let client = Client::connect(connection).await?;
     let trigger = client.trigger(&task, DoubleInput { value: 21 }).await?;
     let key = ResultKey::new(
         RunId::try_from(trigger.run_id.as_str())?,

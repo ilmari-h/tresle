@@ -1,22 +1,17 @@
 use crate::{
-    RunId, TaskId, WorkflowId,
-    config::{AuthConfig, StreamMode, WorkerConfig},
+    RunId, TaskId, WorkflowId, WorkflowVersion,
+    config::WorkerConfig,
     error::{TaskError, WorkerError},
-    history::{NatsHistoryStore, ResultReceipt, ResultStatus},
     model::TaskContext,
-    protocol::{
-        self, ADVISORIES_STREAM, HISTORY_STREAM, IncomingTaskHeaders, PLANS_STREAM, RESULTS_STREAM,
-        RunTaskNode, TASKS_STREAM,
-    },
+    protocol::{self, IncomingTaskHeaders, RunTaskNode, TASKS_STREAM},
     result_store::{NatsResultsStore, ResultKey, ResultsStore, TaskOutcome, TaskResult},
-    run_plan::{NatsRunPlanStore, RunPlan},
-    task::{Registration, RegistrationItem, WorkflowStep},
+    task::{Registration, RegistrationItem},
+    workflow_registry::{NatsWorkflowRegistry, WorkflowDefinition},
 };
 use async_nats::jetstream::{
     self, AckKind,
     consumer::{AckPolicy, PullConsumer, pull},
     message::PublishMessage,
-    stream::{Config as StreamConfig, RetentionPolicy, StorageType},
 };
 use bytes::Bytes;
 use futures_util::StreamExt;
@@ -26,12 +21,17 @@ use std::{collections::HashMap, sync::Arc, time::Duration};
 use tokio::{sync::Mutex, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 
-mod reaper;
+use crate::nats::{connect, ensure_streams};
 
+mod history;
+mod reaper;
+mod run_plan;
+
+use history::{NatsHistoryStore, ResultReceipt, ResultStatus};
 use reaper::Reaper;
+use run_plan::RunPlan;
 
 const PULL_EXPIRES: Duration = Duration::from_secs(2);
-const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -92,30 +92,37 @@ impl Worker {
         self.config.validate().map_err(WorkerError::Config)?;
         validate_registrations(&self.registrations)?;
 
-        // Split the registrations into tasks to consume and workflows to expand.
+        // Split the registrations into tasks to consume and workflows to register.
         let mut task_registrations = Vec::new();
-        let mut workflows = HashMap::new();
+        let mut workflows = Vec::new();
         for registration in self.registrations {
             match registration.item {
                 RegistrationItem::Task { task, concurrency } => {
                     task_registrations.push((task, concurrency));
                 }
                 RegistrationItem::Workflow { id, steps } => {
-                    workflows.insert(id, steps);
+                    workflows.push(WorkflowDefinition::new(id, steps));
                 }
             }
         }
 
-        // Connect to NATS and create or check the streams.
-        let client = connect(&self.config).await?;
+        // Connect to NATS, create or check the streams, and register the workflow definitions.
+        let client = connect(&self.config.connection).await?;
         let context = jetstream::new(client.clone());
-        if let Err(error) = ensure_streams(
-            &context,
-            self.config.stream_mode(),
-            self.results_store.is_none(),
-        )
-        .await
-        {
+        let workflow_registry = NatsWorkflowRegistry::new(context.clone());
+        let setup = async {
+            ensure_streams(
+                &context,
+                self.config.connection.stream_mode(),
+                self.results_store.is_none(),
+            )
+            .await?;
+            for definition in &workflows {
+                workflow_registry.register(definition).await?;
+            }
+            Ok::<_, WorkerError>(())
+        };
+        if let Err(error) = setup.await {
             let _ = client.drain().await;
             return Err(error);
         }
@@ -125,15 +132,13 @@ impl Worker {
             .results_store
             .unwrap_or_else(|| Arc::new(NatsResultsStore::new(context.clone())));
         let history_store = NatsHistoryStore::new(context.clone());
-        let run_plan_store = NatsRunPlanStore::new(context.clone());
         let engine = Arc::new(Engine {
             client: client.clone(),
             context,
             results_store,
             history_store,
-            run_plan_store,
+            workflow_registry,
             config: self.config,
-            workflows,
             stop: CancellationToken::new(),
             log: self.log,
         });
@@ -143,25 +148,24 @@ impl Worker {
         loops.push(Reaper::start(&engine).await?);
 
         // Collect the workflow and task names for the startup log line.
-        let mut summary = engine
-            .workflows
-            .keys()
-            .map(|id| format!("workflow:{id}"))
+        let mut summary = workflows
+            .iter()
+            .map(|definition| format!("workflow:{}@{}", definition.workflow_id, definition.version))
             .collect::<Vec<_>>();
         summary.sort();
 
         // Create or update each task's shared consumer, then start its pull loops.
         for (task, concurrency) in task_registrations {
-            let name = protocol::task_consumer(&task.id);
+            let name = protocol::task_consumer(&task.id, task.version);
             let consumer = upsert_consumer(
                 &engine,
                 TASKS_STREAM,
                 &name,
-                Some(protocol::task_subject(&task.id)),
+                Some(protocol::task_subject(&task.id, task.version)),
                 task.retry.max_attempts as i64,
             )
             .await?;
-            summary.push(format!("task:{} x{concurrency}", task.id));
+            summary.push(format!("task:{}@v{} x{concurrency}", task.id, task.version));
 
             // Start one loop per concurrency slot. Each loop runs one message at a time.
             for _ in 0..concurrency {
@@ -227,9 +231,8 @@ struct Engine {
     context: jetstream::Context,
     results_store: Arc<dyn ResultsStore>,
     history_store: NatsHistoryStore,
-    run_plan_store: NatsRunPlanStore,
+    workflow_registry: NatsWorkflowRegistry,
     config: WorkerConfig,
-    workflows: HashMap<WorkflowId, Vec<WorkflowStep>>,
     stop: CancellationToken,
     log: LogSink,
 }
@@ -264,6 +267,12 @@ fn validate_registrations(registrations: &[Registration]) -> Result<(), WorkerEr
                         "concurrency must be an integer >= 1, got 0".into(),
                     ));
                 }
+                if task.version == 0 {
+                    return Err(WorkerError::Registration(format!(
+                        "task \"{}\": version must be at least 1",
+                        task.id
+                    )));
+                }
                 if task.retry.max_attempts == 0 {
                     return Err(WorkerError::Registration(format!(
                         "task \"{}\": retry.maxAttempts must be at least 1",
@@ -278,6 +287,12 @@ fn validate_registrations(registrations: &[Registration]) -> Result<(), WorkerEr
                         "workflow \"{id}\" has no tasks"
                     )));
                 }
+                if let Some(step) = steps.iter().find(|step| step.task_version == 0) {
+                    return Err(WorkerError::Registration(format!(
+                        "workflow \"{id}\": task \"{}\" has version 0, use at least 1",
+                        step.task_id
+                    )));
+                }
                 ("workflow", id.as_str())
             }
         };
@@ -285,122 +300,6 @@ fn validate_registrations(registrations: &[Registration]) -> Result<(), WorkerEr
         if seen.insert(key, kind).is_some() {
             return Err(WorkerError::Registration(format!(
                 "duplicate {kind} id \"{id}\""
-            )));
-        }
-    }
-    Ok(())
-}
-
-pub(crate) async fn connect(config: &WorkerConfig) -> Result<async_nats::Client, WorkerError> {
-    let mut options = async_nats::ConnectOptions::new();
-    if let Some(name) = &config.name {
-        options = options.name(name);
-    }
-    if let Some(auth) = &config.auth {
-        options = match auth {
-            AuthConfig::Token { token } => options.token(token.clone()),
-            AuthConfig::Userpass { username, password } => {
-                options.user_and_password(username.clone(), password.clone())
-            }
-            AuthConfig::Credentials { path } => options
-                .credentials_file(path)
-                .await
-                .map_err(WorkerError::nats)?,
-        };
-    }
-    if let Some(tls) = &config.tls {
-        options = options.require_tls(true);
-        if let Some(ca) = &tls.ca_file {
-            options = options.add_root_certificates(ca.clone());
-        }
-        if let (Some(cert), Some(key)) = (&tls.cert_file, &tls.key_file) {
-            options = options.add_client_certificate(cert.clone(), key.clone());
-        }
-    }
-    options
-        .connect(config.servers.clone())
-        .await
-        .map_err(WorkerError::nats)
-}
-
-pub(crate) async fn ensure_streams(
-    context: &jetstream::Context,
-    mode: StreamMode,
-    include_results: bool,
-) -> Result<(), WorkerError> {
-    let configs = [
-        StreamConfig {
-            name: TASKS_STREAM.into(),
-            subjects: vec!["tresle.task.>".into()],
-            retention: RetentionPolicy::WorkQueue,
-            storage: StorageType::File,
-            duplicate_window: DAY,
-            ..Default::default()
-        },
-        StreamConfig {
-            name: HISTORY_STREAM.into(),
-            subjects: vec!["tresle.history.>".into()],
-            retention: RetentionPolicy::Limits,
-            storage: StorageType::File,
-            max_age: DAY * 7,
-            duplicate_window: DAY,
-            ..Default::default()
-        },
-        StreamConfig {
-            name: RESULTS_STREAM.into(),
-            subjects: vec!["tresle.result.>".into()],
-            retention: RetentionPolicy::Limits,
-            storage: StorageType::File,
-            max_age: DAY * 8,
-            duplicate_window: DAY,
-            ..Default::default()
-        },
-        StreamConfig {
-            name: PLANS_STREAM.into(),
-            subjects: vec!["tresle.plan.>".into()],
-            retention: RetentionPolicy::Limits,
-            storage: StorageType::File,
-            max_age: DAY * 8,
-            duplicate_window: DAY,
-            ..Default::default()
-        },
-        StreamConfig {
-            name: ADVISORIES_STREAM.into(),
-            subjects: vec![format!(
-                "$JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES.{TASKS_STREAM}.*"
-            )],
-            retention: RetentionPolicy::WorkQueue,
-            storage: StorageType::File,
-            max_age: DAY * 7,
-            ..Default::default()
-        },
-    ];
-    for config in configs {
-        if !include_results && config.name == RESULTS_STREAM {
-            continue;
-        }
-        let stream = match context.get_stream(&config.name).await {
-            Ok(stream) => stream,
-            Err(_error) if matches!(mode, StreamMode::Create) => context
-                .create_stream(config.clone())
-                .await
-                .map_err(WorkerError::nats)?,
-            Err(_) => {
-                return Err(WorkerError::Config(format!(
-                    "stream {} does not exist. Create it on the NATS server before you start tresle. To create it automatically in local development, set NODE_ENV=development.",
-                    config.name
-                )));
-            }
-        };
-        let existing = &stream.cached_info().config;
-        let missing = config
-            .subjects
-            .iter()
-            .any(|subject| !existing.subjects.contains(subject));
-        if existing.retention != config.retention || missing {
-            return Err(WorkerError::Config(format!(
-                "stream {} is not compatible with tresle",
-                config.name
             )));
         }
     }
@@ -521,19 +420,19 @@ enum TaskExecution {
     Standalone {
         run_id: RunId,
         task_id: TaskId,
+        task_version: u32,
     },
     Workflow {
-        run_id: RunId,
         plan: RunPlan,
         step: u32,
-        start: bool,
     },
 }
 
 impl TaskExecution {
     fn run_id(&self) -> &RunId {
         match self {
-            Self::Standalone { run_id, .. } | Self::Workflow { run_id, .. } => run_id,
+            Self::Standalone { run_id, .. } => run_id,
+            Self::Workflow { plan, .. } => &plan.run_id,
         }
     }
 
@@ -546,10 +445,16 @@ impl TaskExecution {
 
     fn node(&self) -> RunTaskNode {
         match self {
-            Self::Standalone { run_id, task_id } => RunTaskNode {
+            Self::Standalone {
+                run_id,
+                task_id,
+                task_version,
+            } => RunTaskNode {
                 node_id: format!("{run_id}:0"),
                 step: 0,
                 task_id: task_id.clone(),
+                task_version: *task_version,
+                workflow_version: None,
                 parent_workflow_id: None,
                 workflow_path: vec![],
                 parent_node_id: None,
@@ -565,12 +470,19 @@ impl TaskExecution {
         }
     }
 
+    fn workflow_version(&self) -> Option<&WorkflowVersion> {
+        match self {
+            Self::Standalone { .. } => None,
+            Self::Workflow { plan, .. } => Some(&plan.version),
+        }
+    }
+
     fn is_workflow_start(&self) -> bool {
-        matches!(self, Self::Workflow { start: true, .. })
+        matches!(self, Self::Workflow { step: 0, .. })
     }
 
     fn is_workflow_step(&self) -> bool {
-        matches!(self, Self::Workflow { start: false, .. })
+        matches!(self, Self::Workflow { step: 1.., .. })
     }
 }
 
@@ -582,113 +494,46 @@ enum PredecessorOutput {
 
 enum ResolveExecution {
     Ready(TaskExecution),
-    WorkflowUnavailable {
-        run_id: RunId,
-        workflow_id: WorkflowId,
-    },
-    PlanUnavailable(RunId),
     Invalid(String),
 }
 
 async fn resolve_execution(
     engine: &Engine,
     task_id: &TaskId,
+    task_version: u32,
     headers: IncomingTaskHeaders,
 ) -> Result<ResolveExecution, WorkerError> {
-    match headers {
+    let (run_id, workflow_id, version, step) = match headers {
         IncomingTaskHeaders::Standalone { run_id } => {
-            Ok(ResolveExecution::Ready(TaskExecution::Standalone {
+            // Standalone task, return
+            return Ok(ResolveExecution::Ready(TaskExecution::Standalone {
                 run_id,
                 task_id: task_id.clone(),
-            }))
+                task_version,
+            }));
         }
+
+        // Workflow start or continuation
         IncomingTaskHeaders::WorkflowStart {
             run_id,
             workflow_id,
-        } => {
-            if let Some(plan) = engine.run_plan_store.get(&run_id).await? {
-                if plan.workflow_id != workflow_id {
-                    return Ok(ResolveExecution::Invalid(
-                        "a workflow start names a different workflow than its run plan".to_string(),
-                    ));
-                }
-                return Ok(resolve_workflow_execution(run_id, plan, 0, task_id, true));
-            }
-            let Some(steps) = engine.workflows.get(&workflow_id) else {
-                return Ok(ResolveExecution::WorkflowUnavailable {
-                    run_id,
-                    workflow_id,
-                });
-            };
-            let Some(first) = steps.first() else {
-                return Ok(ResolveExecution::Invalid(format!(
-                    "workflow \"{workflow_id}\" has no tasks"
-                )));
-            };
-            if &first.task_id != task_id {
-                return Ok(ResolveExecution::Invalid(format!(
-                    "task \"{task_id}\" is not the first task in workflow \"{workflow_id}\""
-                )));
-            }
-            let nodes = steps
-                .iter()
-                .enumerate()
-                .map(|(step, item)| RunTaskNode {
-                    node_id: format!("{run_id}:{step}"),
-                    step: step as u32,
-                    task_id: item.task_id.clone(),
-                    parent_workflow_id: item.workflow_path.last().cloned(),
-                    workflow_path: item.workflow_path.clone(),
-                    parent_node_id: (step > 0).then(|| format!("{run_id}:{}", step - 1)),
-                })
-                .collect::<Vec<_>>();
-            let plan = engine
-                .run_plan_store
-                .put_if_absent(&run_id, RunPlan { workflow_id, nodes })
-                .await?;
-            Ok(resolve_workflow_execution(run_id, plan, 0, task_id, true))
-        }
+            version,
+        } => (run_id, workflow_id, version, 0),
         IncomingTaskHeaders::WorkflowStep {
             run_id,
             workflow_id,
+            version,
             step,
-        } => {
-            let Some(plan) = engine.run_plan_store.get(&run_id).await? else {
-                return Ok(ResolveExecution::PlanUnavailable(run_id));
-            };
-            if plan.workflow_id != workflow_id {
-                return Ok(ResolveExecution::Invalid(
-                    "a workflow task names a different workflow than its run plan".to_string(),
-                ));
-            }
-            Ok(resolve_workflow_execution(
-                run_id, plan, step, task_id, false,
-            ))
-        }
-    }
-}
-
-fn resolve_workflow_execution(
-    run_id: RunId,
-    plan: RunPlan,
-    step: u32,
-    task_id: &TaskId,
-    start: bool,
-) -> ResolveExecution {
-    let Some(node) = plan.nodes.get(step as usize) else {
-        return ResolveExecution::Invalid(format!("workflow step {step} is not in the run plan"));
+        } => (run_id, workflow_id, version, step),
     };
-    if node.step != step || &node.task_id != task_id || node.node_id != format!("{run_id}:{step}") {
-        return ResolveExecution::Invalid(
-            "a workflow task does not match its run plan".to_string(),
-        );
-    }
-    ResolveExecution::Ready(TaskExecution::Workflow {
-        run_id,
-        plan,
-        step,
-        start,
-    })
+
+    // Load this workflows definition from TRESLE_WORKFLOWS, registered by *some* worker, not necessarily this one.
+    let Some(definition) = engine.workflow_registry.get(&workflow_id, &version).await? else {
+        return Ok(ResolveExecution::Invalid(format!(
+            "workflow \"{workflow_id}\" version {version} is not registered"
+        )));
+    };
+    Ok(RunPlan::build(run_id, &definition).into_execution(step, task_id, task_version))
 }
 
 async fn load_predecessor_output(
@@ -743,29 +588,8 @@ async fn execute_task(
             return Ok(());
         }
     };
-    let execution = match resolve_execution(&engine, &task.id, headers).await? {
+    let execution = match resolve_execution(&engine, &task.id, task.version, headers).await? {
         ResolveExecution::Ready(execution) => execution,
-        ResolveExecution::WorkflowUnavailable { workflow_id, .. } => {
-            engine.warn(format!(
-                "worker cannot expand workflow \"{workflow_id}\" for task \"{}\"; requeuing",
-                task.id
-            ));
-            message
-                .ack_with(AckKind::Nak(Some(Duration::from_secs(1))))
-                .await
-                .map_err(WorkerError::nats)?;
-            return Ok(());
-        }
-        ResolveExecution::PlanUnavailable(run_id) => {
-            engine.warn(format!(
-                "worker cannot find the run plan for \"{run_id}\"; requeuing"
-            ));
-            message
-                .ack_with(AckKind::Nak(Some(Duration::from_secs(1))))
-                .await
-                .map_err(WorkerError::nats)?;
-            return Ok(());
-        }
         ResolveExecution::Invalid(error) => {
             engine.error(format!("dropping message {}: {error}", message.subject));
             message
@@ -817,6 +641,7 @@ async fn execute_task(
                 "type": "workflow_started",
                 "runId": execution.run_id(),
                 "workflowId": workflow_id,
+                "workflowVersion": execution.workflow_version(),
                 "workflowPath": [workflow_id],
                 "input": workflow_input,
                 "at": now()
@@ -869,6 +694,20 @@ async fn execute_task(
     // A durable result wins over a redelivery. Repair its receipt and continue the workflow without task execution.
     let result_key = ResultKey::for_step(execution.run_id(), execution.step());
     if let Some(existing) = find_or_repair_committed_result(&engine, &result_key).await? {
+        if existing.node.as_ref() != Some(&execution.node()) {
+            engine.error(format!(
+                "dropping message {}: run \"{}\" step {} already has a result for a different task or workflow",
+                message.subject,
+                execution.run_id(),
+                execution.step()
+            ));
+            heartbeat.stop().await;
+            message
+                .ack_with(AckKind::Term)
+                .await
+                .map_err(WorkerError::nats)?;
+            return Ok(());
+        }
         let status = match &existing.outcome {
             TaskOutcome::Completed { .. } => "completed",
             TaskOutcome::Failed { .. } => "failed",
@@ -1089,56 +928,43 @@ async fn run_heartbeat(message: jetstream::Message, interval: Duration, done: Ca
 }
 
 async fn enqueue_next(engine: &Engine, execution: &TaskExecution) -> Result<(), WorkerError> {
-    let TaskExecution::Workflow {
-        run_id, plan, step, ..
-    } = execution
-    else {
+    let TaskExecution::Workflow { plan, step } = execution else {
         return Ok(());
     };
     let next_step = step + 1;
     let Some(node) = plan.nodes.get(next_step as usize) else {
         return append_workflow_terminal(
             engine,
-            run_id,
+            &plan.run_id,
             &plan.workflow_id,
             "workflow_completed",
             None,
         )
         .await;
     };
-    let next_execution = TaskExecution::Workflow {
-        run_id: run_id.clone(),
-        plan: plan.clone(),
-        step: next_step,
-        start: false,
-    };
-    publish_task(engine, &node.task_id, &next_execution).await
+    publish_step(engine, plan, node).await
 }
 
-async fn publish_task(
+async fn publish_step(
     engine: &Engine,
-    task_id: &TaskId,
-    execution: &TaskExecution,
+    plan: &RunPlan,
+    node: &RunTaskNode,
 ) -> Result<(), WorkerError> {
-    let TaskExecution::Workflow {
-        run_id, plan, step, ..
-    } = execution
-    else {
-        return Err(WorkerError::protocol(
-            "a standalone task cannot be published as a workflow continuation",
-        ));
-    };
     let publish = PublishMessage::build()
         .payload(Bytes::new())
         .headers(protocol::workflow_step_headers(
-            run_id,
+            &plan.run_id,
             &plan.workflow_id,
-            *step,
+            &plan.version,
+            node.step,
         ))
-        .message_id(format!("{}:{}", run_id, step));
+        .message_id(format!("{}:{}", plan.run_id, node.step));
     engine
         .context
-        .send_publish(protocol::task_subject(task_id), publish)
+        .send_publish(
+            protocol::task_subject(&node.task_id, node.task_version),
+            publish,
+        )
         .await
         .map_err(WorkerError::nats)?
         .await
@@ -1209,6 +1035,7 @@ fn now() -> String {
 #[cfg(feature = "napi")]
 pub(crate) fn raw_task(
     id: TaskId,
+    version: u32,
     retry: crate::model::RetryPolicy,
     timeout_ms: Option<u64>,
     handler: crate::model::Handler,
@@ -1218,6 +1045,7 @@ pub(crate) fn raw_task(
         item: RegistrationItem::Task {
             task: crate::task::ErasedTask {
                 id,
+                version,
                 retry,
                 timeout_ms,
                 handler,
@@ -1228,7 +1056,7 @@ pub(crate) fn raw_task(
 }
 
 #[cfg(feature = "napi")]
-pub(crate) fn raw_workflow(id: WorkflowId, steps: Vec<WorkflowStep>) -> Registration {
+pub(crate) fn raw_workflow(id: WorkflowId, steps: Vec<crate::task::WorkflowStep>) -> Registration {
     Registration {
         item: RegistrationItem::Workflow { id, steps },
     }

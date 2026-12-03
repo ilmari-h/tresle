@@ -49,12 +49,14 @@ const reservedOrder = order.extend({ reservationId: z.string() });
 
 export const fetchOrder = task({
   id: "fetch-order",
+  version: 1,
   input: z.object({ orderId: z.string() }),
   run: ({ orderId }) => commerceApi.getOrder(orderId),
 });
 
 export const reserveInventory = task({
   id: "reserve-inventory",
+  version: 1,
   input: order,
   run: async (input) => ({
     ...input,
@@ -64,6 +66,7 @@ export const reserveInventory = task({
 
 export const sendConfirmation = task({
   id: "send-confirmation",
+  version: 1,
   input: reservedOrder,
   run: (input) => emailApi.sendConfirmation(input.customerEmail, input.orderId),
 });
@@ -113,7 +116,7 @@ async fn add(
 }
 
 let config = WorkerConfig::default();
-let add = Task::new("add", (), add)?;
+let add = Task::new("add", 1, (), add)?;
 let workflow = Workflow::new("add-workflow", add.reference())?;
 let workflow_to_trigger = workflow.clone();
 
@@ -122,7 +125,7 @@ let running = Worker::new(
     vec![workflow.registration(), add.registration(10)],
 ).start().await?;
 
-let client = Client::connect(config).await?;
+let client = Client::connect(config.connection).await?;
 client.trigger(&workflow_to_trigger, AddInput { a: 1, b: 2 }).await?;
 ```
 
@@ -130,10 +133,10 @@ See the complete runnable [Rust example](./examples/rust/src/main.rs).
 
 ### NATS JetStream
 
-Any JetStream client can invoke a registered task. Publish the input envelope to the task subject with a run ID and unique message ID. Wait for the JetStream publish acknowledgement. Its `duplicate` field tells you whether the server accepted a new run.
+Any JetStream client can invoke a registered task. Publish the input envelope to the task subject `tresle.task.<id>.<version>` with a run ID and unique message ID. Wait for the JetStream publish acknowledgement. Its `duplicate` field tells you whether the server accepted a new run.
 
 ```text
-subject: tresle.task.sum
+subject: tresle.task.sum.1
 
 headers:
   Nats-Msg-Id: run-123:0
@@ -143,30 +146,52 @@ payload:
   {"input":{"a":1,"b":2}}
 ```
 
-To start a registered workflow, publish to its first task subject. Put the workflow ID in the workflow-start header.
+To start a registered workflow, publish to its first task subject. Put the workflow ID in the workflow-start header and the workflow version in the version header. The worker log shows the version of each workflow that it registers, for example `workflow:our-workflow@3f1c0a9e5b7d2c41`.
 
 ```text
-subject: tresle.task.sum
+subject: tresle.task.sum.1
 
 headers:
   Nats-Msg-Id: run-123:0
   Tresle-Run-Id: run-123
   Tresle-Workflow-Start: our-workflow
+  Tresle-Workflow-Version: 3f1c0a9e5b7d2c41
 
 payload:
   {"input":{"a":1,"b":2}}
 ```
 
+## Task versions
+
+Each task has a `version`: an integer from 1. Increase it when a change to the task is not compatible with runs that already exist.
+
+- A worker gets only the messages for the task versions that it registers.
+- A trigger uses the version of the task definition that it gets.
+- A message for a version that no worker registers stays in `TRESLE_TASKS` until a worker with that version starts.
+
+Before you stop the workers of an old version, make sure that its consumer `task_<id>_v<version>` has no pending messages.
+
+## Workflow versions
+
+A workflow has no version field. Its version is a hash of its steps: the order of the tasks, their versions, and the nested workflow paths. A change to any of these gives a new version.
+
+- When a worker starts, it writes each workflow that it registers to `TRESLE_WORKFLOWS`. An entry never changes.
+- A trigger sends the workflow version with the start message. The client gives an error if no worker registered that version.
+- Each step message has the workflow version. The worker that gets it reads the definition from `TRESLE_WORKFLOWS`, not from its own registrations. So a worker without that workflow, or with an older definition, can run its steps.
+- All steps of a run use the definition of the version that started it, also after a deploy.
+
+Do not delete an entry from `TRESLE_WORKFLOWS` while a run uses it.
+
 ## JetStream layout
 
 | Object | Use |
 |---|---|
-| Stream `TRESLE_TASKS` | Work queue for subjects `tresle.task.<id>`. |
+| Stream `TRESLE_TASKS` | Work queue for subjects `tresle.task.<id>.<version>`. |
 | Stream `TRESLE_HISTORY` | Execution events and one terminal receipt for each task execution. |
 | Stream `TRESLE_RESULTS` | Complete task inputs and outputs or failure reasons. |
-| Stream `TRESLE_PLANS` | One immutable workflow plan for each run. |
+| Stream `TRESLE_WORKFLOWS` | One immutable entry for each registered workflow version. |
 | Stream `TRESLE_ADVISORIES` | Work queue. Stores the `MAX_DELIVERIES` advisories of `TRESLE_TASKS`. |
-| Consumer `task_<id>` | One durable pull consumer for each registered task. |
+| Consumer `task_<id>_v<version>` | One durable pull consumer for each registered task version. |
 | Consumer `reaper` on `TRESLE_ADVISORIES` | Shared by all workers. |
 
 The default result store uses `TRESLE_RESULTS`.
@@ -188,8 +213,8 @@ nats stream add TRESLE_HISTORY --subjects 'tresle.history.>' \
   --retention limits --storage file --replicas 3 --max-age 7d --dupe-window 24h --defaults
 nats stream add TRESLE_RESULTS --subjects 'tresle.result.>' \
   --retention limits --storage file --replicas 3 --max-age 8d --dupe-window 24h --defaults
-nats stream add TRESLE_PLANS --subjects 'tresle.plan.>' \
-  --retention limits --storage file --replicas 3 --max-age 8d --dupe-window 24h --defaults
+nats stream add TRESLE_WORKFLOWS --subjects 'tresle.workflow.>' \
+  --retention limits --storage file --replicas 3 --defaults
 nats stream add TRESLE_ADVISORIES --subjects '$JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES.TRESLE_TASKS.*' \
   --retention work --storage file --replicas 3 --max-age 7d --defaults
 ```
@@ -199,7 +224,7 @@ Required: the names, the subjects, and the retention. You can tune the other val
 - `--dupe-window` on `TRESLE_TASKS` sets how long a duplicate trigger or step enqueue is dropped.
 - `--max-age` on `TRESLE_HISTORY` sets how long execution events and receipts stay.
 - `--max-age` on `TRESLE_RESULTS` sets how long complete task results stay.
-- `--max-age` on `TRESLE_PLANS` sets how long workers can resolve workflow steps. Keep plans longer than task messages can remain active.
+- Do not set `--max-age` on `TRESLE_WORKFLOWS`. A run fails when its workflow entry is missing.
 - Keep result retention longer than history retention. A receipt must not outlive its result.
 - `--max-age` on `TRESLE_ADVISORIES` sets how long an advisory waits for a worker.
 
@@ -215,3 +240,7 @@ The consumers belong to tresle. The worker creates and updates them, and they us
 6. Run the stress test: `bun run test:stress`.
 
 All tests need NATS on `NATS_URL`, default `nats://localhost:4222`. After a change to the engine traffic, write new traces with `TRESLE_UPDATE_TRACES=1 cargo test -p tresle-worker --test parity`.
+
+## TODO:
+
+- [ ] scheduled tasks that work with versioning

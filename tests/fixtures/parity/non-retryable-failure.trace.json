@@ -1,6 +1,6 @@
 [
   {
-    "ack": "task_bad",
+    "ack": "task_bad_v1",
     "body": "+TERM",
     "delivery": 1
   },
@@ -13,9 +13,11 @@
         "parentWorkflowId": "wf",
         "step": 0,
         "taskId": "bad",
+        "taskVersion": 1,
         "workflowPath": [
           "wf"
-        ]
+        ],
+        "workflowVersion": "$WORKFLOW_VERSION"
       },
       "status": "failed"
     },
@@ -35,9 +37,11 @@
         "parentWorkflowId": "wf",
         "step": 0,
         "taskId": "bad",
+        "taskVersion": 1,
         "workflowPath": [
           "wf"
-        ]
+        ],
+        "workflowVersion": "$WORKFLOW_VERSION"
       },
       "runId": "run",
       "type": "task_started"
@@ -71,32 +75,13 @@
       "workflowId": "wf",
       "workflowPath": [
         "wf"
-      ]
+      ],
+      "workflowVersion": "$WORKFLOW_VERSION"
     },
     "headers": {
       "Nats-Expected-Last-Subject-Sequence": "0"
     },
     "subject": "tresle.history.run.event.run:wf:workflow_started"
-  },
-  {
-    "body": {
-      "nodes": [
-        {
-          "nodeId": "run:0",
-          "parentWorkflowId": "wf",
-          "step": 0,
-          "taskId": "bad",
-          "workflowPath": [
-            "wf"
-          ]
-        }
-      ],
-      "workflowId": "wf"
-    },
-    "headers": {
-      "Nats-Expected-Last-Subject-Sequence": "0"
-    },
-    "subject": "tresle.plan.run"
   },
   {
     "body": {
@@ -112,9 +97,11 @@
         "parentWorkflowId": "wf",
         "step": 0,
         "taskId": "bad",
+        "taskVersion": 1,
         "workflowPath": [
           "wf"
-        ]
+        ],
+        "workflowVersion": "$WORKFLOW_VERSION"
       },
       "status": "failed"
     },
@@ -130,8 +117,28 @@
     "headers": {
       "Nats-Msg-Id": "run:0",
       "Tresle-Run-Id": "run",
-      "Tresle-Workflow-Start": "wf"
+      "Tresle-Workflow-Start": "wf",
+      "Tresle-Workflow-Version": "$WORKFLOW_VERSION"
     },
-    "subject": "tresle.task.bad"
+    "subject": "tresle.task.bad.1"
+  },
+  {
+    "body": {
+      "steps": [
+        {
+          "taskId": "bad",
+          "taskVersion": 1,
+          "workflowPath": [
+            "wf"
+          ]
+        }
+      ],
+      "version": "$WORKFLOW_VERSION",
+      "workflowId": "wf"
+    },
+    "headers": {
+      "Nats-Expected-Last-Subject-Sequence": "0"
+    },
+    "subject": "tresle.workflow.wf.$WORKFLOW_VERSION"
   }
 ]

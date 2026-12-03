@@ -23,7 +23,7 @@ async fn a_worker_that_starts_later_reaps_an_advisory_sent_while_no_worker_ran()
     w.stop_all().await;
 
     let run = w.trigger(&crashy, Value::Null).await;
-    w.exhaust(crashy.id(), 2).await;
+    w.exhaust(crashy.id(), crashy.version(), 2).await;
     run.assert_no_result(0, Duration::from_millis(300)).await;
 
     let other = w.task("other", |_: Value, _| async { Ok(()) });
@@ -31,7 +31,7 @@ async fn a_worker_that_starts_later_reaps_an_advisory_sent_while_no_worker_ran()
 
     assert_eq!(run.error(0).await["name"], "MaxDeliveriesExceeded");
     assert_eq!(run.result(0).await["attempt"], 2);
-    w.assert_idle(crashy.id()).await;
+    w.assert_idle(crashy.id(), crashy.version()).await;
 }
 
 #[tokio::test]
@@ -47,7 +47,7 @@ async fn an_exhausted_first_workflow_task_fails_step_0_and_the_workflow() {
     w.stop_all().await;
 
     let run = w.trigger(&wf, Value::Null).await;
-    w.exhaust(step.id(), 2).await;
+    w.exhaust(step.id(), step.version(), 2).await;
     let other = w.task("other", |_: Value, _| async { Ok(()) });
     w.worker([other.registration(1)]).await;
 

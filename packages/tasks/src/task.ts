@@ -1,7 +1,7 @@
 import type { StandardSchemaV1 } from "@standard-schema/spec";
 import type { TaskContext } from "./context.ts";
 import { InputValidationError } from "./errors.ts";
-import { assertValidId } from "./internal.ts";
+import { assertValidId, assertValidVersion } from "./internal.ts";
 import type { AnyWorkflow, WorkflowInput, WorkflowOutput } from "./workflow.ts";
 
 export interface RetryPolicy {
@@ -19,6 +19,8 @@ export type AnySchema = StandardSchemaV1<any, any>;
 
 export interface TaskDefinition<Id extends string, S extends AnySchema, Out> {
   id: Id;
+  /** An integer >= 1. Only a worker that registers this version of the task runs its messages. */
+  version: number;
   input: S;
   run: (input: StandardSchemaV1.InferOutput<S>, ctx: TaskContext) => Out | Promise<Out>;
   retry?: RetryPolicy;
@@ -29,6 +31,7 @@ export interface TaskDefinition<Id extends string, S extends AnySchema, Out> {
 export interface Task<Id extends string = string, S extends AnySchema = AnySchema, Out = unknown> {
   readonly kind: "task";
   readonly id: Id;
+  readonly version: number;
   readonly input: S;
   readonly retry: Required<RetryPolicy>;
   readonly timeoutMs: number | undefined;
@@ -78,7 +81,7 @@ export interface Chain<S extends AnySchema = AnySchema, Out = unknown> {
   then<N extends Composable>(next: N & CompositionCheck<Out, N>): Chain<S, ComposableOutput<N>>;
 }
 
-export { assertValidId } from "./internal.ts";
+export { assertValidId, assertValidVersion } from "./internal.ts";
 
 export const DEFAULT_RETRY: Required<RetryPolicy> = {
   maxAttempts: 5,
@@ -91,12 +94,14 @@ export function task<const Id extends string, S extends AnySchema, Out>(
   def: TaskDefinition<Id, S, Out>,
 ): Task<Id, S, Out> {
   assertValidId("task id", def.id);
+  assertValidVersion(`task "${def.id}"`, def.version);
   const retry = { ...DEFAULT_RETRY, ...def.retry };
   if (retry.maxAttempts < 1)
     throw new Error(`task "${def.id}": retry.maxAttempts must be at least 1`);
   const self: Task<Id, S, Out> = {
     kind: "task",
     id: def.id,
+    version: def.version,
     input: def.input,
     retry,
     timeoutMs: def.timeoutMs,
@@ -127,8 +132,4 @@ export async function validateInput<S extends AnySchema>(
   const result = await schema["~standard"].validate(value);
   if (result.issues) throw new InputValidationError(taskId, result.issues);
   return result.value;
-}
-
-export function retryDelayMs(policy: Required<RetryPolicy>, attempt: number): number {
-  return Math.min(policy.maxDelayMs, policy.initialDelayMs * policy.factor ** (attempt - 1));
 }

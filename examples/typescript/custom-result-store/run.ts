@@ -28,6 +28,7 @@ const servers = process.env.NATS_URL ?? "nats://localhost:4222";
 const resultStore = new MemoryResultStore();
 const double = task({
   id: "typescript-custom-result-store",
+  version: 1,
   input: z.object({ value: z.number() }),
   run: ({ value }) => ({ value: value * 2 }),
 });

@@ -148,6 +148,7 @@ export class Worker {
         tasks.set(item.id, item);
         nativeTasks.push({
           id: item.id,
+          version: item.version,
           retry: item.retry,
           timeoutMs: item.timeoutMs,
           concurrency,
@@ -155,7 +156,11 @@ export class Worker {
       } else {
         nativeWorkflows.push({
           id: item.id,
-          steps: item.tasks.map(({ task, workflowPath }) => ({ taskId: task.id, workflowPath })),
+          steps: item.tasks.map(({ task, workflowPath }) => ({
+            taskId: task.id,
+            taskVersion: task.version,
+            workflowPath,
+          })),
         });
       }
     }
@@ -282,7 +287,7 @@ function encodeResult(result: BridgeResult): Buffer {
         error: {
           name: "SerializationError",
           message: error instanceof Error ? error.message : String(error),
-          nonRetryable: false,
+          nonRetryable: true,
         },
       } satisfies BridgeResult),
     );

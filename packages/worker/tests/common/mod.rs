@@ -17,8 +17,9 @@ use std::{
 };
 use tokio::sync::Mutex;
 use tresle_worker::{
-    Client, Composable, ExecutionId, Registration, RunId, RunningWorker, StreamMode, Task,
-    TaskContext, TaskError, TaskId, Triggerable, Worker, WorkerConfig, Workflow, protocol,
+    Client, Composable, ConnectionConfig, ExecutionId, Registration, RunId, RunningWorker,
+    StreamMode, Task, TaskContext, TaskError, TaskId, Triggerable, Worker, WorkerConfig, Workflow,
+    protocol,
 };
 
 pub const WAIT: Duration = Duration::from_secs(10);
@@ -28,10 +29,17 @@ pub fn servers() -> String {
     std::env::var("NATS_URL").unwrap_or_else(|_| "nats://localhost:4222".into())
 }
 
-pub fn config() -> WorkerConfig {
-    WorkerConfig {
+pub fn connection() -> ConnectionConfig {
+    ConnectionConfig {
         servers: vec![servers()],
         stream_mode: Some(StreamMode::Create),
+        ..Default::default()
+    }
+}
+
+pub fn config() -> WorkerConfig {
+    WorkerConfig {
+        connection: connection(),
         ..Default::default()
     }
 }
@@ -91,7 +99,9 @@ pub struct World {
 
 impl World {
     pub async fn new() -> Self {
-        let client = Client::connect(config()).await.expect("connect the client");
+        let client = Client::connect(connection())
+            .await
+            .expect("connect the client");
         let nats = async_nats::connect(servers())
             .await
             .expect("connect to NATS");
@@ -115,8 +125,18 @@ impl World {
         F: Fn(I, TaskContext) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<O, TaskError>> + Send + 'static,
     {
+        self.task_version(name, 1, run)
+    }
+
+    pub fn task_version<I, O, F, Fut>(&self, name: &str, version: u32, run: F) -> Task<I, O>
+    where
+        I: DeserializeOwned + Send + 'static,
+        O: Serialize + Send + 'static,
+        F: Fn(I, TaskContext) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<O, TaskError>> + Send + 'static,
+    {
         let run = Arc::new(run);
-        Task::new(self.id(name), (), move |(), input, context| {
+        Task::new(self.id(name), version, (), move |(), input, context| {
             run(input, context)
         })
         .unwrap()
@@ -146,6 +166,20 @@ impl World {
             .expect("start the worker");
         self.workers.lock().await.push(worker.clone());
         worker
+    }
+
+    /// The registry entry of `workflow`, if a worker registered it.
+    pub async fn registered<I, O>(&self, workflow: &Workflow<I, O>) -> Option<Value> {
+        let subject = protocol::workflow_subject(workflow.id(), &workflow.version());
+        let message = self
+            .js
+            .get_stream(protocol::WORKFLOWS_STREAM)
+            .await
+            .unwrap()
+            .get_last_raw_message_by_subject(&subject)
+            .await
+            .ok()?;
+        Some(serde_json::from_slice(&message.payload).unwrap())
     }
 
     pub async fn stop_all(&self) {
@@ -212,8 +246,8 @@ impl World {
         info.num_pending + info.num_ack_pending as u64
     }
 
-    pub async fn assert_idle(&self, task: &TaskId) {
-        let consumer = protocol::task_consumer(task);
+    pub async fn assert_idle(&self, task: &TaskId, version: u32) {
+        let consumer = protocol::task_consumer(task, version);
         eventually(&format!("an idle {consumer}"), || async {
             let pending = self.pending(protocol::TASKS_STREAM, &consumer).await;
             (pending == 0).then_some(())
@@ -223,14 +257,16 @@ impl World {
 
     /// Pulls and naks the next message of `task` `times` times. One more pull makes the server
     /// send the max-deliveries advisory.
-    pub async fn exhaust(&self, task: &TaskId, times: usize) {
+    pub async fn exhaust(&self, task: &TaskId, version: u32, times: usize) {
         use futures_util::StreamExt;
         let consumer = self
             .js
             .get_stream(protocol::TASKS_STREAM)
             .await
             .unwrap()
-            .get_consumer::<jetstream::consumer::pull::Config>(&protocol::task_consumer(task))
+            .get_consumer::<jetstream::consumer::pull::Config>(&protocol::task_consumer(
+                task, version,
+            ))
             .await
             .unwrap();
         for _ in 0..times {
@@ -325,11 +361,6 @@ impl Run {
     pub async fn event(&self, name: &str) -> Value {
         let subject = protocol::event_subject(&self.id, &format!("{}:{name}", self.id));
         self.wait(protocol::HISTORY_STREAM, subject).await
-    }
-
-    pub async fn plan(&self) -> Value {
-        self.wait(protocol::PLANS_STREAM, protocol::plan_subject(&self.id))
-            .await
     }
 
     pub async fn assert_no_result(&self, step: u32, wait: Duration) {
