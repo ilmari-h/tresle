@@ -1,6 +1,6 @@
 [
   {
-    "ack": "task_bad_v1",
+    "ack": "project_task_bad_v1",
     "body": "+TERM",
     "delivery": 1
   },
@@ -24,7 +24,7 @@
     "headers": {
       "Nats-Expected-Last-Subject-Sequence": "0"
     },
-    "subject": "tresle.history.run.0"
+    "subject": "tresle.history.project.run.0"
   },
   {
     "body": {
@@ -49,7 +49,7 @@
     "headers": {
       "Nats-Expected-Last-Subject-Sequence": "0"
     },
-    "subject": "tresle.history.run.event.run:0:1:task_started"
+    "subject": "tresle.history.project.run.event.run:0:1:task_started"
   },
   {
     "body": {
@@ -63,7 +63,7 @@
     "headers": {
       "Nats-Expected-Last-Subject-Sequence": "0"
     },
-    "subject": "tresle.history.run.event.run:wf:workflow_failed"
+    "subject": "tresle.history.project.run.event.run:wf:workflow_failed"
   },
   {
     "body": {
@@ -81,7 +81,7 @@
     "headers": {
       "Nats-Expected-Last-Subject-Sequence": "0"
     },
-    "subject": "tresle.history.run.event.run:wf:workflow_started"
+    "subject": "tresle.history.project.run.event.run:wf:workflow_started"
   },
   {
     "body": {
@@ -108,19 +108,19 @@
     "headers": {
       "Nats-Expected-Last-Subject-Sequence": "0"
     },
-    "subject": "tresle.result.run.0"
+    "subject": "tresle.result.project.run.0"
   },
   {
     "body": {
       "input": 1
     },
     "headers": {
-      "Nats-Msg-Id": "run:0",
+      "Nats-Msg-Id": "project:run:0",
       "Tresle-Run-Id": "run",
       "Tresle-Workflow-Start": "wf",
       "Tresle-Workflow-Version": "$WORKFLOW_VERSION"
     },
-    "subject": "tresle.task.bad.1"
+    "subject": "tresle.task.project.bad.1"
   },
   {
     "body": {
@@ -139,6 +139,6 @@
     "headers": {
       "Nats-Expected-Last-Subject-Sequence": "0"
     },
-    "subject": "tresle.workflow.wf.$WORKFLOW_VERSION"
+    "subject": "tresle.workflow.project.wf.$WORKFLOW_VERSION"
   }
 ]

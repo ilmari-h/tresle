@@ -78,18 +78,21 @@ export const fulfillOrder = workflow({
 });
 
 // Worker process
-await new Worker(
-  { servers: "nats://localhost:4222" },
-  [
-    { workflow: fulfillOrder },
-    { task: fetchOrder },
-    { task: reserveInventory },
-    { task: sendConfirmation },
-  ],
-).start();
+await new Worker({}, [
+  {
+    project: "shop",
+    connection: { servers: "nats://localhost:4222" },
+    tasks: [
+      { workflow: fulfillOrder },
+      { task: fetchOrder },
+      { task: reserveInventory },
+      { task: sendConfirmation },
+    ],
+  },
+]).start();
 
 // Client process
-const client = await createClient({ servers: "nats://localhost:4222" });
+const client = await createClient({ servers: "nats://localhost:4222", project: "shop" });
 await client.trigger(fulfillOrder, { orderId: "order-1042" });
 ```
 
@@ -99,7 +102,10 @@ The `tresle-worker` crate includes task and workflow definitions, the worker, an
 
 ```rust
 use serde::{Deserialize, Serialize};
-use tresle_worker::{Client, Task, TaskContext, TaskError, Worker, WorkerConfig, Workflow};
+use tresle_worker::{
+    Client, ConnectionConfig, Project, ProjectId, Task, TaskContext, TaskError, Worker,
+    WorkerConfig, Workflow,
+};
 
 #[derive(Clone, Deserialize, Serialize)]
 struct AddInput { a: i64, b: i64 }
@@ -115,17 +121,22 @@ async fn add(
     Ok(AddOutput { value: input.a + input.b })
 }
 
-let config = WorkerConfig::default();
+let connection = ConnectionConfig::default();
 let add = Task::new("add", 1, (), add)?;
 let workflow = Workflow::new("add-workflow", add.reference())?;
 let workflow_to_trigger = workflow.clone();
 
+let project = ProjectId::try_from("shop")?;
 let running = Worker::new(
-    config.clone(),
-    vec![workflow.registration(), add.registration(10)],
+    WorkerConfig::default(),
+    vec![Project::new(
+        &project,
+        connection.clone(),
+        vec![workflow.registration(), add.registration(10)],
+    )?],
 ).start().await?;
 
-let client = Client::connect(config.connection).await?;
+let client = Client::connect(project, connection).await?;
 client.trigger(&workflow_to_trigger, AddInput { a: 1, b: 2 }).await?;
 ```
 
@@ -133,26 +144,26 @@ See the complete runnable [Rust example](./examples/rust/src/main.rs).
 
 ### NATS JetStream
 
-Any JetStream client can invoke a registered task. Publish the input envelope to the task subject `tresle.task.<id>.<version>` with a run ID and unique message ID. Wait for the JetStream publish acknowledgement. Its `duplicate` field tells you whether the server accepted a new run.
+Any JetStream client can invoke a registered task. Publish the input envelope to the task subject `tresle.task.<project>.<id>.<version>` with a run ID and the message ID `<project>:<run ID>:0`. Wait for the JetStream publish acknowledgement. Its `duplicate` field tells you whether the server accepted a new run.
 
 ```text
-subject: tresle.task.sum.1
+subject: tresle.task.shop.sum.1
 
 headers:
-  Nats-Msg-Id: run-123:0
+  Nats-Msg-Id: shop:run-123:0
   Tresle-Run-Id: run-123
 
 payload:
   {"input":{"a":1,"b":2}}
 ```
 
-To start a registered workflow, publish to its first task subject. Put the workflow ID in the workflow-start header and the workflow version in the version header. The worker log shows the version of each workflow that it registers, for example `workflow:our-workflow@3f1c0a9e5b7d2c41`.
+To start a registered workflow, publish to its first task subject. Put the workflow ID in the workflow-start header and the workflow version in the version header. The worker log shows the version of each workflow that it registers, for example `registered workflow shop/our-workflow@3f1c0a9e5b7d2c41`.
 
 ```text
-subject: tresle.task.sum.1
+subject: tresle.task.shop.sum.1
 
 headers:
-  Nats-Msg-Id: run-123:0
+  Nats-Msg-Id: shop:run-123:0
   Tresle-Run-Id: run-123
   Tresle-Workflow-Start: our-workflow
   Tresle-Workflow-Version: 3f1c0a9e5b7d2c41
@@ -182,17 +193,68 @@ A workflow has no version field. Its version is a hash of its steps: the order o
 
 Do not delete an entry from `TRESLE_WORKFLOWS` while a run uses it.
 
+## Projects
+
+Each project in a worker has its own NATS connection. To isolate projects, give each project the credentials of its own NATS account:
+
+```ts
+new Worker({}, [
+  {
+    project: "billing",
+    connection: { servers, auth: { type: "credentials", path: "billing.creds" } },
+    tasks,
+  },
+  {
+    project: "support",
+    connection: { servers, auth: { type: "credentials", path: "support.creds" } },
+    tasks,
+  },
+]);
+```
+
+## Server
+
+`apps/server` holds the list of projects and the result store of each project. It also serves the run API. Start it with a config file:
+
+```toml
+listen = "0.0.0.0:3000"
+
+[[projects]]
+id = "billing"
+
+[projects.connection]
+servers = ["nats://localhost:4222"]
+auth = { type = "credentials", path = "billing.creds" }
+```
+
+```sh
+cargo run -p tresle-server -- server.toml
+```
+
+The binary uses the NATS result store for each project. For a different store, use the `tresle-server` library with your own `main` and give each project its store with `Server::builder().project(id, connection, store)`.
+
+When a worker starts, each of its projects checks in with the server over the NATS connection of that project. The worker stops if no server serves the project, or if the worker and the server do not read and write the same result store.
+
+| Route | Response |
+|---|---|
+| `GET /api/runs?limit&cursor` | Workflow runs of all projects, newest first |
+| `GET /api/runs/{projectId}/{runId}` | One run with its tasks and workflows |
+| `GET /api/runs/{projectId}/{runId}/status` | The same run, with durations |
+| `GET /api/workers` | Live workers, with their projects, tasks, workflow versions, host, and uptime |
+| `GET /api/projects` | Projects, with their task queues, workflow versions, and number of live workers |
+
 ## JetStream layout
 
 | Object | Use |
 |---|---|
-| Stream `TRESLE_TASKS` | Work queue for subjects `tresle.task.<id>.<version>`. |
+| Stream `TRESLE_TASKS` | Work queue for subjects `tresle.task.<project>.<id>.<version>`. |
 | Stream `TRESLE_HISTORY` | Execution events and one terminal receipt for each task execution. |
 | Stream `TRESLE_RESULTS` | Complete task inputs and outputs or failure reasons. |
 | Stream `TRESLE_WORKFLOWS` | One immutable entry for each registered workflow version. |
 | Stream `TRESLE_ADVISORIES` | Work queue. Stores the `MAX_DELIVERIES` advisories of `TRESLE_TASKS`. |
-| Consumer `task_<id>_v<version>` | One durable pull consumer for each registered task version. |
-| Consumer `reaper` on `TRESLE_ADVISORIES` | Shared by all workers. |
+| Key-value bucket `TRESLE_WORKERS` | One presence entry for each live worker and project. A worker writes it every 10 seconds and deletes it when it stops. |
+| Consumer `<project>_task_<id>_v<version>` | One durable pull consumer for each registered task version in a project. |
+| Consumer `<project>_reap_<id>_v<version>` on `TRESLE_ADVISORIES` | One for each task consumer. Fails the messages of that task that use all their deliveries. |
 
 The default result store uses `TRESLE_RESULTS`.
 
@@ -217,6 +279,7 @@ nats stream add TRESLE_WORKFLOWS --subjects 'tresle.workflow.>' \
   --retention limits --storage file --replicas 3 --defaults
 nats stream add TRESLE_ADVISORIES --subjects '$JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES.TRESLE_TASKS.*' \
   --retention work --storage file --replicas 3 --max-age 7d --defaults
+nats kv add TRESLE_WORKERS --history 1 --ttl 30s --storage file --replicas 3
 ```
 
 Required: the names, the subjects, and the retention. You can tune the other values:
@@ -227,6 +290,7 @@ Required: the names, the subjects, and the retention. You can tune the other val
 - Do not set `--max-age` on `TRESLE_WORKFLOWS`. A run fails when its workflow entry is missing.
 - Keep result retention longer than history retention. A receipt must not outlive its result.
 - `--max-age` on `TRESLE_ADVISORIES` sets how long an advisory waits for a worker.
+- `--ttl` on `TRESLE_WORKERS` sets how long a crashed worker stays in `GET /api/workers`. Keep it longer than 10 seconds.
 
 The consumers belong to tresle. The worker creates and updates them, and they use the replicas of their stream.
 

@@ -4,9 +4,11 @@ use async_nats::{
     HeaderMap,
     jetstream::{self, message::PublishMessage},
 };
+use async_trait::async_trait;
 use bytes::Bytes;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
+use std::collections::{HashMap, HashSet};
 use std::{
     future::{Future, Ready, ready},
     sync::{
@@ -16,10 +18,12 @@ use std::{
     time::Duration,
 };
 use tokio::sync::Mutex;
+use tokio_util::sync::CancellationToken;
 use tresle_worker::{
-    Client, Composable, ConnectionConfig, ExecutionId, Registration, RunId, RunningWorker,
-    StreamMode, Task, TaskContext, TaskError, TaskId, Triggerable, Worker, WorkerConfig, Workflow,
-    protocol,
+    Client, Composable, ConnectionConfig, ExecutionId, NatsResultsStore, Project, ProjectId,
+    Registration, ResultKey, ResultsStore, ResultsStoreError, RunId, RunningWorker, StreamMode,
+    Task, TaskContext, TaskError, TaskId, TaskResult, Triggerable, Worker, WorkerConfig, Workflow,
+    checkin, protocol,
 };
 
 pub const WAIT: Duration = Duration::from_secs(10);
@@ -38,10 +42,7 @@ pub fn connection() -> ConnectionConfig {
 }
 
 pub fn config() -> WorkerConfig {
-    WorkerConfig {
-        connection: connection(),
-        ..Default::default()
-    }
+    WorkerConfig::default()
 }
 
 /// Serializes the tests that use shared server state: streams, or the shared reaper consumer.
@@ -91,27 +92,55 @@ pub fn counted<I, O>(
 /// One test's view of NATS. All ids get a unique suffix, so tests can share one server.
 pub struct World {
     suffix: String,
+    pub project: ProjectId,
     pub client: Client,
     pub nats: async_nats::Client,
     pub js: jetstream::Context,
     workers: Mutex<Vec<RunningWorker>>,
+    servers: CancellationToken,
+    served: std::sync::Mutex<HashSet<ProjectId>>,
+}
+
+impl Drop for World {
+    fn drop(&mut self) {
+        self.servers.cancel();
+    }
 }
 
 impl World {
     pub async fn new() -> Self {
-        let client = Client::connect(connection())
+        let suffix = nanoid::nanoid!(10, &nanoid::alphabet::SAFE[2..]).to_lowercase();
+        let project = ProjectId::try_from(format!("project-{suffix}")).unwrap();
+        let client = Client::connect(project.clone(), connection())
             .await
             .expect("connect the client");
         let nats = async_nats::connect(servers())
             .await
             .expect("connect to NATS");
         Self {
-            suffix: nanoid::nanoid!(10, &nanoid::alphabet::SAFE[2..]).to_lowercase(),
+            suffix,
+            project: project.clone(),
             client,
             js: jetstream::new(nats.clone()),
             nats,
             workers: Mutex::default(),
+            servers: CancellationToken::new(),
+            served: Default::default(),
         }
+    }
+
+    /// Answers the check-ins of `project` like the tresle server, with `store` or the NATS store.
+    pub async fn serve(&self, project: &ProjectId, store: Option<Arc<dyn ResultsStore>>) {
+        assert!(
+            self.served.lock().unwrap().insert(project.clone()),
+            "{project} already has a check-in responder"
+        );
+        let store = store.unwrap_or_else(|| Arc::new(NatsResultsStore::new(self.js.clone())));
+        let responder =
+            checkin::CheckinResponder::subscribe(self.nats.clone(), project.clone(), store)
+                .await
+                .expect("subscribe to check-ins");
+        tokio::spawn(responder.run(self.servers.child_token()));
     }
 
     pub fn id(&self, name: &str) -> String {
@@ -160,7 +189,22 @@ impl World {
     ) -> RunningWorker {
         let mut config = config();
         configure(&mut config);
-        let worker = Worker::new(config, registrations.into_iter().collect())
+        let project = Project::new(
+            &self.project,
+            connection(),
+            registrations.into_iter().collect(),
+        )
+        .unwrap();
+        self.worker_for(config, vec![project]).await
+    }
+
+    pub async fn worker_for(&self, config: WorkerConfig, projects: Vec<Project>) -> RunningWorker {
+        for project in &projects {
+            if !self.served.lock().unwrap().contains(project.id()) {
+                self.serve(project.id(), None).await;
+            }
+        }
+        let worker = Worker::new(config, projects)
             .start()
             .await
             .expect("start the worker");
@@ -170,7 +214,7 @@ impl World {
 
     /// The registry entry of `workflow`, if a worker registered it.
     pub async fn registered<I, O>(&self, workflow: &Workflow<I, O>) -> Option<Value> {
-        let subject = protocol::workflow_subject(workflow.id(), &workflow.version());
+        let subject = protocol::workflow_subject(&self.project, workflow.id(), &workflow.version());
         let message = self
             .js
             .get_stream(protocol::WORKFLOWS_STREAM)
@@ -210,6 +254,7 @@ impl World {
 
     pub fn run(&self, run_id: &str) -> Run {
         Run {
+            project: self.project.clone(),
             id: RunId::try_from(run_id).unwrap(),
             js: self.js.clone(),
         }
@@ -247,7 +292,7 @@ impl World {
     }
 
     pub async fn assert_idle(&self, task: &TaskId, version: u32) {
-        let consumer = protocol::task_consumer(task, version);
+        let consumer = protocol::task_consumer(&self.project, task, version);
         eventually(&format!("an idle {consumer}"), || async {
             let pending = self.pending(protocol::TASKS_STREAM, &consumer).await;
             (pending == 0).then_some(())
@@ -265,7 +310,9 @@ impl World {
             .await
             .unwrap()
             .get_consumer::<jetstream::consumer::pull::Config>(&protocol::task_consumer(
-                task, version,
+                &self.project,
+                task,
+                version,
             ))
             .await
             .unwrap();
@@ -305,6 +352,7 @@ impl World {
 /// The stored records of one run.
 #[derive(Clone)]
 pub struct Run {
+    pub project: ProjectId,
     pub id: RunId,
     js: jetstream::Context,
 }
@@ -330,7 +378,7 @@ impl Run {
     }
 
     fn result_subject(&self, step: u32) -> String {
-        protocol::result_subject(&self.id, &ExecutionId::for_step(step))
+        protocol::result_subject(&self.project, &self.id, &ExecutionId::for_step(step))
     }
 
     /// The stored `TaskResult` of `step`, as JSON.
@@ -353,13 +401,15 @@ impl Run {
     }
 
     pub async fn receipt(&self, step: u32) -> Value {
-        let subject = protocol::history_subject(&self.id, &ExecutionId::for_step(step));
+        let subject =
+            protocol::history_subject(&self.project, &self.id, &ExecutionId::for_step(step));
         self.wait(protocol::HISTORY_STREAM, subject).await
     }
 
     /// `name` is the event id after the `<run_id>:` prefix, for example `0:1:task_started`.
     pub async fn event(&self, name: &str) -> Value {
-        let subject = protocol::event_subject(&self.id, &format!("{}:{name}", self.id));
+        let subject =
+            protocol::event_subject(&self.project, &self.id, &format!("{}:{name}", self.id));
         self.wait(protocol::HISTORY_STREAM, subject).await
     }
 
@@ -410,5 +460,41 @@ pub struct GaugeGuard(Arc<AtomicU32>);
 impl Drop for GaugeGuard {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+#[derive(Default)]
+pub struct MemoryResultsStore {
+    pub results: Mutex<HashMap<ResultKey, TaskResult>>,
+}
+
+impl MemoryResultsStore {
+    pub async fn wait(&self, project: &ProjectId, run_id: &RunId, step: u32) -> TaskResult {
+        let key = ResultKey::new(project.clone(), run_id.clone(), ExecutionId::for_step(step));
+        eventually("a result in the memory store", || async {
+            self.results.lock().await.get(&key).cloned()
+        })
+        .await
+    }
+}
+
+#[async_trait]
+impl ResultsStore for MemoryResultsStore {
+    async fn get(&self, key: &ResultKey) -> Result<Option<TaskResult>, ResultsStoreError> {
+        Ok(self.results.lock().await.get(key).cloned())
+    }
+
+    async fn put_if_absent(
+        &self,
+        key: &ResultKey,
+        result: TaskResult,
+    ) -> Result<TaskResult, ResultsStoreError> {
+        let mut results = self.results.lock().await;
+        Ok(results.entry(key.clone()).or_insert(result).clone())
+    }
+
+    async fn delete(&self, key: &ResultKey) -> Result<(), ResultsStoreError> {
+        self.results.lock().await.remove(key);
+        Ok(())
     }
 }

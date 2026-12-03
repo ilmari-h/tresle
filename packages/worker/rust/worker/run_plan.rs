@@ -1,11 +1,12 @@
 use super::{ResolveExecution, TaskExecution};
 use crate::{
-    RunId, TaskId, WorkflowId, WorkflowVersion, protocol::RunTaskNode,
+    ProjectId, RunId, TaskId, WorkflowId, WorkflowVersion, protocol::RunTaskNode,
     workflow_registry::WorkflowDefinition,
 };
 
 #[derive(Clone, Debug)]
 pub(super) struct RunPlan {
+    pub project: ProjectId,
     pub run_id: RunId,
     pub workflow_id: WorkflowId,
     pub version: WorkflowVersion,
@@ -13,7 +14,7 @@ pub(super) struct RunPlan {
 }
 
 impl RunPlan {
-    pub fn build(run_id: RunId, definition: &WorkflowDefinition) -> Self {
+    pub fn build(project: ProjectId, run_id: RunId, definition: &WorkflowDefinition) -> Self {
         let nodes = definition
             .steps
             .iter()
@@ -30,6 +31,7 @@ impl RunPlan {
             })
             .collect();
         Self {
+            project,
             run_id,
             workflow_id: definition.workflow_id.clone(),
             version: definition.version.clone(),

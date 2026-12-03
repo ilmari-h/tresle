@@ -20,9 +20,11 @@ import {
 } from "@tresle/tasks";
 import {
   ADVISORIES_STREAM,
+  consumers,
   ensureStreams,
   HISTORY_STREAM,
   makeTriggerHeaders,
+  msgIds,
   readHistory,
   streamModeFromEnv,
   subjects,
@@ -30,6 +32,7 @@ import {
   type HistoryKey,
   type HistoryRecord,
 } from "@tresle/tasks/internal";
+import { unsafeSkipCheckIn } from "@tresle/worker/internal";
 import {
   Worker,
   type Registrable,
@@ -41,7 +44,11 @@ import {
 import { z } from "zod";
 import protocol from "./fixtures/protocol.json";
 
+const testWorker = (...args: ConstructorParameters<typeof Worker>) =>
+  unsafeSkipCheckIn(new Worker(...args));
+
 const servers = process.env.NATS_URL ?? "nats://localhost:4222";
+const project = "test";
 
 let nc: NatsConnection;
 let jsm: JetStreamManager;
@@ -49,7 +56,7 @@ let client: Client;
 const running: RunningWorker[] = [];
 
 beforeAll(async () => {
-  client = await createClient({ servers });
+  client = await createClient({ servers, project });
   nc = await connect({ servers });
   jsm = await jetstreamManager(nc);
 });
@@ -69,7 +76,9 @@ async function start(items: readonly (AnyTask | AnyWorkflow)[], cfg: { ackWaitMs
   const registrations: Registrable[] = items.map((item) =>
     item.kind === "task" ? { task: item } : { workflow: item },
   );
-  const w = await new Worker({ servers, ...cfg }, registrations).start();
+  const w = await testWorker(cfg, [
+    { project, connection: { servers }, tasks: registrations },
+  ]).start();
   running.push(w);
   return w;
 }
@@ -78,14 +87,15 @@ async function waitForHistory(
   runId: string,
   step: HistoryKey,
   timeoutMs = 10_000,
+  projectId = project,
 ): Promise<HistoryRecord> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    const rec = await readHistory(jsm, runId, step);
+    const rec = await readHistory(jsm, projectId, runId, step);
     if (rec) return rec;
     await Bun.sleep(50);
   }
-  throw new Error(`no history for ${runId}#${step} after ${timeoutMs}ms`);
+  throw new Error(`no history for ${projectId}:${runId}#${step} after ${timeoutMs}ms`);
 }
 
 describe("tasks", () => {
@@ -120,7 +130,7 @@ describe("tasks", () => {
       output: 8,
       node: { taskId: v2.id, taskVersion: 2 },
     });
-    expect(await readHistory(jsm, old.runId, 0)).toBeUndefined();
+    expect(await readHistory(jsm, project, old.runId, 0)).toBeUndefined();
   });
 
   test("the heartbeat keeps a short lease alive during CPU-heavy work", async () => {
@@ -157,7 +167,7 @@ describe("tasks", () => {
   test("a task timeout stops heartbeats for an infinite CPU loop", async () => {
     const taskId = `cpu-timeout-${uid()}`;
     const proc = Bun.spawn(
-      ["bun", "run", `${import.meta.dir}/cpu-timeout-worker.ts`, taskId, servers],
+      ["bun", "run", `${import.meta.dir}/cpu-timeout-worker.ts`, project, taskId, servers],
       {
         stdout: "pipe",
         stderr: "inherit",
@@ -218,7 +228,7 @@ describe("tasks", () => {
     await start([typed]);
     const runId = uid();
     await jetstream(nc).publish(
-      subjects.task(typed.id, typed.version),
+      subjects.task(project, typed.id, typed.version),
       JSON.stringify({ input: { n: "x" } }),
       {
         headers: makeTriggerHeaders(runId),
@@ -260,7 +270,7 @@ describe("tasks", () => {
       status: "completed",
       output: 5,
     });
-    expect(await client.getHistory(runId, 0)).toEqual(await readHistory(jsm, runId, 0));
+    expect(await client.getHistory(runId, 0)).toEqual(await readHistory(jsm, project, runId, 0));
   });
 
   test("a timeout aborts ctx.signal and fails the attempt", async () => {
@@ -294,10 +304,24 @@ describe("tasks", () => {
 describe("workflows", () => {
   test("the workflow version matches the shared fixture", () => {
     expect(workflowVersion(protocol.workflowSteps)).toBe(protocol.workflowVersion);
-    expect(subjects.workflow(protocol.workflowId, protocol.workflowVersion)).toBe(
+    const { projectId, runId, step } = protocol;
+    expect(subjects.workflow(projectId, protocol.workflowId, protocol.workflowVersion)).toBe(
       protocol.subjects.workflow,
     );
-    expect(subjects.task(protocol.taskId, protocol.taskVersion)).toBe(protocol.subjects.task);
+    expect(subjects.task(projectId, protocol.taskId, protocol.taskVersion)).toBe(
+      protocol.subjects.task,
+    );
+    expect(subjects.history(projectId, runId, step)).toBe(protocol.subjects.history);
+    expect(subjects.result({ projectId, runId, executionId: String(step) })).toBe(
+      protocol.subjects.result,
+    );
+    expect(consumers.task(projectId, protocol.taskId, protocol.taskVersion)).toBe(
+      protocol.consumers.task,
+    );
+    expect(subjects.event(projectId, runId, `${runId}:${step}:1:task_started`)).toBe(
+      protocol.subjects.event,
+    );
+    expect(msgIds.step(projectId, runId, step)).toBe(protocol.messageIds.step);
   });
 
   test("the workflow version changes with the order and the task versions", () => {
@@ -352,34 +376,115 @@ describe("worker", () => {
         values.set(id, result);
         return result;
       },
+      async delete(key) {
+        values.delete(keyOf(key));
+      },
     };
+    const storeProject = `store-${uid()}`;
+    const storeClient = await createClient({ servers, project: storeProject });
     const custom = task({
       id: `custom-store-${uid()}`,
       version: 1,
       input: z.object({ value: z.number() }),
       run: ({ value }) => ({ value: value * 2 }),
     });
-    const worker = await new Worker({ servers, resultStore }, [{ task: custom }]).start();
+    const worker = await testWorker({}, [
+      {
+        project: storeProject,
+        connection: { servers },
+        resultStore,
+        tasks: [{ task: custom }],
+      },
+    ]).start();
     running.push(worker);
 
-    const { runId } = await client.trigger(custom, { value: 6 });
+    const { runId } = await storeClient.trigger(custom, { value: 6 });
     const deadline = Date.now() + 10_000;
     while (!values.has(`${runId}:0`) && Date.now() < deadline) await Bun.sleep(25);
 
-    expect(reads).toContainEqual({ runId, executionId: "0" });
-    expect(writes).toContainEqual({ runId, executionId: "0" });
+    expect(reads).toContainEqual({ projectId: storeProject, runId, executionId: "0" });
+    expect(writes).toContainEqual({ projectId: storeProject, runId, executionId: "0" });
     expect(values.get(`${runId}:0`)).toMatchObject({
       status: "completed",
       input: { value: 6 },
       output: { value: 12 },
       attempt: 1,
     });
+    await storeClient.close();
   });
 
   test("an invalid limit throws", () => {
     const t = task({ id: `bad-limit-${uid()}`, version: 1, input: z.object({}), run: () => {} });
-    expect(() => new Worker({}, [{ task: t, concurrency: 0 }])).toThrow(/concurrency/);
-    expect(() => new Worker({}, [{ task: t, concurrency: 1.5 }])).toThrow(/concurrency/);
+    const worker = (concurrency: number) =>
+      new Worker({}, [{ project, connection: { servers }, tasks: [{ task: t, concurrency }] }]);
+    expect(() => worker(0)).toThrow(/concurrency/);
+    expect(() => worker(1.5)).toThrow(/concurrency/);
+  });
+
+  test("an invalid project ID throws", () => {
+    const t = task({ id: `bad-project-${uid()}`, version: 1, input: z.object({}), run: () => {} });
+    for (const id of ["", "a_b", "a.b", "p".repeat(65)]) {
+      expect(
+        () => new Worker({}, [{ project: id, connection: { servers }, tasks: [{ task: t }] }]),
+      ).toThrow(/invalid project id/);
+    }
+  });
+
+  test("a task ID is unique in a project, not across projects", () => {
+    const t = task({ id: `dup-${uid()}`, version: 1, input: z.object({}), run: () => {} });
+    const connection = { servers };
+    expect(
+      () => new Worker({}, [{ project: "alpha", connection, tasks: [{ task: t }, { task: t }] }]),
+    ).toThrow(/duplicate task id/);
+    expect(
+      () =>
+        new Worker({}, [
+          { project: "alpha", connection, tasks: [{ task: t }] },
+          { project: "alpha", connection, tasks: [] },
+        ]),
+    ).toThrow(/duplicate project/);
+    new Worker({}, [
+      { project: "alpha", connection, tasks: [{ task: t }] },
+      { project: "beta", connection, tasks: [{ task: t }] },
+    ]);
+  });
+
+  test("one worker serves two projects with the same task ID and the same run ID", async () => {
+    const id = `shared-${uid()}`;
+    const make = (add: number) =>
+      task({
+        id,
+        version: 1,
+        input: z.number(),
+        run: (n, ctx) => ({ project: ctx.projectId, value: n + add }),
+      });
+    const [inAlpha, inBeta] = [make(1), make(100)];
+    const worker = await testWorker({}, [
+      { project: "alpha", connection: { servers }, tasks: [{ task: inAlpha }] },
+      { project: "beta", connection: { servers }, tasks: [{ task: inBeta }] },
+    ]).start();
+    running.push(worker);
+    const alpha = await createClient({ servers, project: "alpha" });
+    const beta = await createClient({ servers, project: "beta" });
+    try {
+      const runId = `run-${uid()}`;
+      expect(await alpha.trigger(inAlpha, 1, { runId })).toEqual({ runId, enqueued: true });
+      expect(await beta.trigger(inBeta, 1, { runId })).toEqual({ runId, enqueued: true });
+
+      expect(await waitForHistory(runId, 0, 10_000, "alpha")).toMatchObject({
+        status: "completed",
+        output: { project: "alpha", value: 2 },
+      });
+      expect(await waitForHistory(runId, 0, 10_000, "beta")).toMatchObject({
+        status: "completed",
+        output: { project: "beta", value: 101 },
+      });
+      expect(await alpha.getHistory(runId, 0)).toMatchObject({ output: { project: "alpha" } });
+      expect(await beta.getHistory(runId, 0)).toMatchObject({ output: { project: "beta" } });
+    } finally {
+      await alpha.close();
+      await beta.close();
+    }
   });
 });
 
@@ -399,7 +504,7 @@ describe("streams", () => {
     await withHistoryConfig(
       { max_age: threeDays, subjects: ["tresle.history.>", "ops.extra.>"] },
       async () => {
-        const c = await createClient({ servers });
+        const c = await createClient({ servers, project });
         await c.close();
         const t = task({ id: `noop-${uid()}`, version: 1, input: z.object({}), run: () => {} });
         await start([t]);
@@ -442,7 +547,7 @@ describe("streams", () => {
 
   test("a stream without the tresle subjects is rejected", async () => {
     await withHistoryConfig({ subjects: ["ops.other.>"] }, async () => {
-      await expect(createClient({ servers })).rejects.toThrow(
+      await expect(createClient({ servers, project })).rejects.toThrow(
         /stream TRESLE_HISTORY is not compatible/,
       );
     });

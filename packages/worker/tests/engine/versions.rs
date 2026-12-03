@@ -1,7 +1,7 @@
 use crate::common::{Counter, World, counted, ok};
 use serde_json::json;
 use std::time::Duration;
-use tresle_worker::{TaskRef, Worker, protocol};
+use tresle_worker::{Task, TaskError, TaskRef, protocol};
 
 #[tokio::test]
 async fn a_worker_gets_only_the_messages_for_its_task_version() {
@@ -48,7 +48,7 @@ async fn a_workflow_run_keeps_the_task_versions_of_its_plan() {
     let queued = run
         .read(
             protocol::TASKS_STREAM,
-            &protocol::task_subject(second_v1.id(), 1),
+            &protocol::task_subject(&w.project, second_v1.id(), 1),
         )
         .await;
     assert!(queued.is_some(), "step 1 waits on the v1 subject");
@@ -97,10 +97,10 @@ async fn a_workflow_start_rejects_a_first_task_with_a_different_version() {
 
     let run = w.run(&w.id("run"));
     w.publish(
-        protocol::task_subject(first_v2.id(), 2),
+        protocol::task_subject(&w.project, first_v2.id(), 2),
         protocol::trigger_headers(&run.id, Some((wf.id(), &wf.version()))),
         &json!({ "input": 0 }),
-        &format!("{}:0", run.id),
+        &protocol::step_message_id(&w.project, &run.id, 0),
     )
     .await;
 
@@ -109,17 +109,13 @@ async fn a_workflow_start_rejects_a_first_task_with_a_different_version() {
     assert_eq!(calls.get(), 0);
 }
 
-#[tokio::test]
-async fn a_worker_rejects_version_zero() {
-    let w = World::new().await;
-    let task = w.task_version("zero", 0, ok(|v: i64| v));
-    let error = Worker::new(crate::common::config(), vec![task.registration(1)])
-        .start()
-        .await
-        .err()
-        .expect("version 0 fails");
-    assert!(
-        error.to_string().contains("version must be at least 1"),
-        "{error}"
-    );
+#[test]
+fn a_task_cannot_have_version_zero() {
+    let task = Task::new("zero", 0, (), |(), input: i64, _| async move {
+        Ok::<_, TaskError>(input)
+    });
+    let error = task.err().expect("Task::new rejects version 0").to_string();
+    assert!(error.contains("version must be at least 1"), "{error}");
+    assert!(TaskRef::<i64, i64>::new("zero", 0).is_err());
+    assert!(TaskRef::<i64, i64>::new("one", 1).is_ok());
 }

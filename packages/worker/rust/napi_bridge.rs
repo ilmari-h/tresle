@@ -1,10 +1,12 @@
 use crate::{
-    ResultKey, ResultsStore, ResultsStoreError, RunId, RunningWorker, TaskId, TaskResult, Worker,
-    WorkerConfig, WorkflowId,
+    ProjectId, ResultKey, ResultsStore, ResultsStoreError, RunId, RunningWorker, TaskId,
+    TaskResult, Worker, WorkerConfig, WorkflowId,
+    config::ConnectionConfig,
     error::TaskError,
+    logging::{self, Line, LineSink},
     model::{Handler, RetryPolicy},
-    task::WorkflowStep,
-    worker::{self, LogRecord, LogSink},
+    task::{Project, WorkflowStep},
+    worker,
 };
 use async_trait::async_trait;
 use napi::{
@@ -14,7 +16,7 @@ use napi::{
 };
 use napi_derive::napi;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
@@ -27,7 +29,12 @@ static INVOCATION_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct NativeRegistrations {
+struct NativeProject {
+    project: ProjectId,
+    connection: ConnectionConfig,
+    /// The JS worker has a result store for this project.
+    #[serde(default)]
+    custom_result_store: bool,
     tasks: Vec<NativeTask>,
     workflows: Vec<NativeWorkflow>,
 }
@@ -54,6 +61,7 @@ struct NativeWorkflow {
 #[serde(rename_all = "camelCase")]
 struct Invocation {
     invocation_id: String,
+    project_id: ProjectId,
     task_id: TaskId,
     run_id: RunId,
     workflow_id: Option<WorkflowId>,
@@ -83,6 +91,7 @@ struct BridgeError {
 enum ResultStoreRequest {
     Get { key: ResultKey },
     PutIfAbsent { key: ResultKey, result: TaskResult },
+    Delete { key: ResultKey },
 }
 
 #[derive(Deserialize)]
@@ -155,6 +164,11 @@ impl ResultsStore for JsResultsStore {
         })
         .await
     }
+
+    async fn delete(&self, key: &ResultKey) -> Result<(), ResultsStoreError> {
+        self.call(ResultStoreRequest::Delete { key: key.clone() })
+            .await
+    }
 }
 
 #[napi]
@@ -174,52 +188,78 @@ impl NativeRunningWorker {
 pub async fn start_worker(
     config: Buffer,
     registrations: Buffer,
-    dispatch: AsyncBufferCallback,
+    run_task: AsyncBufferCallback,
     cancel: BufferCallback,
     log: BufferCallback,
     result_store: Option<AsyncBufferCallback>,
+    skip_check_in: bool,
 ) -> napi::Result<NativeRunningWorker> {
     let config: WorkerConfig = serde_json::from_slice(&config)
         .map_err(|error| napi::Error::from_reason(format!("invalid worker config: {error}")))?;
-    let registrations: NativeRegistrations = serde_json::from_slice(&registrations)
+    let registrations: Vec<NativeProject> = serde_json::from_slice(&registrations)
         .map_err(|error| napi::Error::from_reason(format!("invalid registrations: {error}")))?;
-    let log_sink: LogSink = Arc::new(move |record: LogRecord| {
+    let log_sink: LineSink = Arc::new(move |line: Line<'_>| {
+        let level = match line.level {
+            tracing::Level::ERROR => "error",
+            tracing::Level::WARN => "warn",
+            _ => "info",
+        };
+        let record = json!({ "level": level, "scope": line.scope, "message": line.message });
         if let Ok(bytes) = serde_json::to_vec(&record) {
             let _ = log.call(Buffer::from(bytes), ThreadsafeFunctionCallMode::NonBlocking);
         }
     });
-    let mut native = Vec::with_capacity(registrations.tasks.len() + registrations.workflows.len());
-    for task in registrations.tasks {
-        let handler = js_handler(dispatch.clone(), cancel.clone());
-        native.push(worker::raw_task(
-            task.id,
-            task.version,
-            task.retry,
-            task.timeout_ms,
-            handler,
-            task.concurrency,
-        ));
+    let mut projects = Vec::with_capacity(registrations.len());
+    for native in registrations {
+        let mut entries = Vec::with_capacity(native.tasks.len() + native.workflows.len());
+        for task in native.tasks {
+            entries.push(worker::raw_task(
+                task.id,
+                task.version,
+                task.retry,
+                task.timeout_ms,
+                js_handler(run_task.clone(), cancel.clone()),
+                task.concurrency,
+            ));
+        }
+        for workflow in native.workflows {
+            entries.push(worker::raw_workflow(workflow.id, workflow.steps));
+        }
+        let results_store = match (&result_store, native.custom_result_store) {
+            (Some(callback), true) => Some(Arc::new(JsResultsStore {
+                callback: callback.clone(),
+            }) as Arc<dyn ResultsStore>),
+            (None, true) => {
+                return Err(napi::Error::from_reason(format!(
+                    "project \"{}\" has a result store, but the worker gave no result store callback",
+                    native.project
+                )));
+            }
+            (_, false) => None,
+        };
+        projects.push(Project {
+            id: native.project,
+            registrations: entries,
+            connection: native.connection,
+            results_store,
+        });
     }
-    for workflow in registrations.workflows {
-        native.push(worker::raw_workflow(workflow.id, workflow.steps));
-    }
-    let results_store =
-        result_store.map(|callback| Arc::new(JsResultsStore { callback }) as Arc<dyn ResultsStore>);
-    let running = Worker::from_parts(config, native, results_store, log_sink)
+    let running = Worker::from_parts(config, projects, logging::dispatch(log_sink), skip_check_in)
         .start()
         .await
         .map_err(to_napi_error)?;
     Ok(NativeRunningWorker { inner: running })
 }
 
-fn js_handler(dispatch: AsyncBufferCallback, cancel: BufferCallback) -> Handler {
+fn js_handler(run_task: AsyncBufferCallback, cancel: BufferCallback) -> Handler {
     Arc::new(move |input, context| {
-        let dispatch = dispatch.clone();
+        let run_task = run_task.clone();
         let cancel = cancel.clone();
         Box::pin(async move {
             let invocation_id = INVOCATION_ID.fetch_add(1, Ordering::Relaxed).to_string();
             let invocation = Invocation {
                 invocation_id: invocation_id.clone(),
+                project_id: context.project_id.clone(),
                 task_id: context.task_id.clone(),
                 run_id: context.run_id,
                 workflow_id: context.workflow_id,
@@ -238,7 +278,7 @@ fn js_handler(dispatch: AsyncBufferCallback, cancel: BufferCallback) -> Handler 
                     ThreadsafeFunctionCallMode::NonBlocking,
                 );
             });
-            let promise = dispatch
+            let promise = run_task
                 .call_async_catch(payload)
                 .await
                 .map_err(|error| TaskError::named("BridgeError", error.to_string(), false))?;

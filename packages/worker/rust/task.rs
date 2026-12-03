@@ -1,5 +1,5 @@
 use crate::{
-    IdError, TaskId, WorkflowId, WorkflowVersion,
+    ConnectionConfig, IdError, ProjectId, ResultsStore, TaskId, WorkflowId, WorkflowVersion,
     error::TaskError,
     model::{Handler, RetryPolicy, TaskContext},
 };
@@ -41,6 +41,7 @@ where
         Fut: Future<Output = Result<O, TaskError>> + Send + 'static,
     {
         let id = TaskId::try_from(id.as_ref())?;
+        check_version(&id, version)?;
         let task_id = id.clone();
         let handler = Arc::new(move |input: serde_json::Value, context: TaskContext| {
             let parsed = serde_json::from_value::<I>(input).map_err(|error| {
@@ -111,6 +112,15 @@ where
     }
 }
 
+fn check_version(id: &TaskId, version: u32) -> Result<(), IdError> {
+    if version == 0 {
+        return Err(IdError::ZeroVersion {
+            task: id.to_string(),
+        });
+    }
+    Ok(())
+}
+
 #[derive(Clone)]
 pub struct TaskRef<I, O> {
     pub(crate) id: TaskId,
@@ -120,8 +130,10 @@ pub struct TaskRef<I, O> {
 
 impl<I, O> TaskRef<I, O> {
     pub fn new(id: impl AsRef<str>, version: u32) -> Result<Self, IdError> {
+        let id = TaskId::try_from(id.as_ref())?;
+        check_version(&id, version)?;
         Ok(Self {
-            id: TaskId::try_from(id.as_ref())?,
+            id,
             version,
             marker: PhantomData,
         })
@@ -298,6 +310,39 @@ pub(crate) enum RegistrationItem {
 
 pub struct Registration {
     pub(crate) item: RegistrationItem,
+}
+
+/// The tasks and workflows that a worker runs for one project.
+pub struct Project {
+    pub(crate) id: ProjectId,
+    pub(crate) registrations: Vec<Registration>,
+    pub(crate) connection: ConnectionConfig,
+    pub(crate) results_store: Option<Arc<dyn ResultsStore>>,
+}
+
+impl Project {
+    pub fn new(
+        id: impl AsRef<str>,
+        connection: ConnectionConfig,
+        registrations: Vec<Registration>,
+    ) -> Result<Self, IdError> {
+        Ok(Self {
+            id: ProjectId::try_from(id.as_ref())?,
+            registrations,
+            connection,
+            results_store: None,
+        })
+    }
+
+    /// Default: `NatsResultsStore` on the connection of the project.
+    pub fn with_result_store(mut self, results_store: Arc<dyn ResultsStore>) -> Self {
+        self.results_store = Some(results_store);
+        self
+    }
+
+    pub fn id(&self) -> &ProjectId {
+        &self.id
+    }
 }
 
 #[cfg(test)]

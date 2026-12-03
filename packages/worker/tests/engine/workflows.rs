@@ -149,10 +149,10 @@ async fn a_workflow_start_rejects_a_task_that_is_not_the_registered_first_task()
 
     let run = w.run(&w.id("run"));
     w.publish(
-        protocol::task_subject(wrong.id(), wrong.version()),
+        protocol::task_subject(&w.project, wrong.id(), wrong.version()),
         protocol::trigger_headers(&run.id, Some((wf.id(), &wf.version()))),
         &json!({ "input": 0 }),
-        &format!("{}:0", run.id),
+        &protocol::step_message_id(&w.project, &run.id, 0),
     )
     .await;
 
@@ -200,10 +200,10 @@ async fn a_worker_drops_a_raw_start_for_an_unregistered_workflow_version() {
     let run = w.run(&w.id("run"));
     let unknown = "0123456789abcdef".parse().unwrap();
     w.publish(
-        protocol::task_subject(first.id(), first.version()),
+        protocol::task_subject(&w.project, first.id(), first.version()),
         protocol::trigger_headers(&run.id, Some((wf.id(), &unknown))),
         &json!({ "input": 0 }),
-        &format!("{}:0", run.id),
+        &protocol::step_message_id(&w.project, &run.id, 0),
     )
     .await;
 
@@ -232,10 +232,13 @@ async fn a_reused_run_id_does_not_continue_a_different_workflow() {
 
     // A new message ID simulates a trigger after the duplicate window.
     w.publish(
-        protocol::task_subject(first.id(), first.version()),
+        protocol::task_subject(&w.project, first.id(), first.version()),
         protocol::trigger_headers(&run.id, Some((other.id(), &other.version()))),
         &json!({ "input": 1 }),
-        &format!("{}:0:again", run.id),
+        &format!(
+            "{}:again",
+            protocol::step_message_id(&w.project, &run.id, 0)
+        ),
     )
     .await;
 
@@ -259,7 +262,7 @@ async fn a_step_waits_until_a_worker_registers_its_task() {
     let queued = run
         .read(
             protocol::TASKS_STREAM,
-            &protocol::task_subject(second.id(), second.version()),
+            &protocol::task_subject(&w.project, second.id(), second.version()),
         )
         .await;
     assert_eq!(queued, Some(Value::Null), "a continuation carries no input");
@@ -280,10 +283,10 @@ async fn a_workflow_step_waits_for_its_predecessor_result() {
 
     let run_id = RunId::try_from(w.id("run")).unwrap();
     w.publish(
-        protocol::task_subject(second.id(), second.version()),
+        protocol::task_subject(&w.project, second.id(), second.version()),
         protocol::workflow_step_headers(&run_id, wf.id(), &wf.version(), 1),
         &Value::Null,
-        &format!("{run_id}:1"),
+        &protocol::step_message_id(&w.project, &run_id, 1),
     )
     .await;
 

@@ -168,7 +168,8 @@ fn normalize(message: &async_nats::Message, suffix: &str, versions: &[String]) -
         .reply
         .as_ref()
         .is_some_and(|reply| reply.starts_with("$JS.ACK."));
-    if !subject.contains(suffix) || delivery {
+    let checkin = subject.starts_with("tresle.control.") || subject.contains(".tresle-checkin-");
+    if !subject.contains(suffix) || delivery || checkin {
         return None;
     }
     let body = String::from_utf8_lossy(&message.payload).to_string();
@@ -276,7 +277,8 @@ async fn trace(scenario: &Scenario) -> Vec<Value> {
 
     eventually("a terminal result", || async {
         for step in 0..=last_step {
-            let subject = protocol::result_subject(&run.id, &step.to_string().parse().unwrap());
+            let subject =
+                protocol::result_subject(&run.project, &run.id, &step.to_string().parse().unwrap());
             let result = run.read(protocol::RESULTS_STREAM, &subject).await?;
             if result["status"] == "failed" || step == last_step {
                 return Some(());

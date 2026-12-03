@@ -196,10 +196,7 @@ impl Stress {
         let tasks = Tasks::new(&self.w, name, &self.stats, self.composition);
         self.w
             .worker_with(
-                |config| {
-                    config.ack_wait_ms = ACK_WAIT_MS;
-                    config.connection.name = Some(name.into());
-                },
+                |config| config.ack_wait_ms = ACK_WAIT_MS,
                 registrations(&tasks),
             )
             .await
@@ -208,7 +205,8 @@ impl Stress {
     /// `None` while the run has no terminal record. Otherwise the step and the record.
     async fn terminal(&self, run_id: &RunId) -> Option<(u32, Value)> {
         for step in 0..3 {
-            let subject = protocol::result_subject(run_id, &ExecutionId::for_step(step));
+            let subject =
+                protocol::result_subject(&self.w.project, run_id, &ExecutionId::for_step(step));
             let record = self
                 .w
                 .run(run_id.as_str())
@@ -262,7 +260,11 @@ async fn run_stress(composition: Composition) {
 
     let mut clients = Vec::new();
     for _ in 0..CLIENTS {
-        clients.push(Client::connect(connection()).await.unwrap());
+        clients.push(
+            Client::connect(s.w.project.clone(), connection())
+                .await
+                .unwrap(),
+        );
     }
     let wf = Tasks::new(&s.w, "client", &s.stats, composition).wf;
     let runs: Vec<(RunId, Value)> = (0..RUNS)
@@ -395,18 +397,20 @@ async fn run_stress(composition: Composition) {
     );
 
     for name in ["add", "double", "finish"] {
-        let consumer = protocol::task_consumer(&s.w.id(name).parse().unwrap(), 1);
+        let id = s.w.id(name).parse().unwrap();
+        let consumer = protocol::task_consumer(&s.w.project, &id, 1);
         assert_eq!(
             s.w.pending(protocol::TASKS_STREAM, &consumer).await,
             0,
             "{consumer}"
         );
+        let reaper = protocol::reaper_consumer(&s.w.project, &id, 1);
+        assert_eq!(
+            s.w.pending(protocol::ADVISORIES_STREAM, &reaper).await,
+            0,
+            "{reaper}"
+        );
     }
-    assert_eq!(
-        s.w.pending(protocol::ADVISORIES_STREAM, protocol::REAPER_CONSUMER)
-            .await,
-        0
-    );
     println!(
         "stress: {RUNS} runs, {taken_over} tasks taken over after a stop, {extra} tasks run more than once"
     );

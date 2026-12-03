@@ -12,9 +12,13 @@ import {
   type AnyWorkflow,
 } from "@tresle/tasks";
 import { readHistory, TASKS_STREAM } from "@tresle/tasks/internal";
+import { unsafeSkipCheckIn } from "@tresle/worker/internal";
 import { Worker, type Logger, type Registrable } from "@tresle/worker";
 import { z } from "zod";
 import scenarios from "./fixtures/parity/scenarios.json";
+
+const testWorker = (...args: ConstructorParameters<typeof Worker>) =>
+  unsafeSkipCheckIn(new Worker(...args));
 
 const servers = process.env.NATS_URL ?? "nats://localhost:4222";
 const quiet: Logger = { info() {}, warn() {}, error() {} };
@@ -114,6 +118,7 @@ const sortKey = (entry: Entry) => (entry.subject as string) ?? `ack ${entry.ack 
 
 async function trace(scenario: Scenario, nc: NatsConnection, jsm: JetStreamManager) {
   const suffix = `-${nuid.next().slice(-10).toLowerCase()}`;
+  const project = `project${suffix}`;
   const parts = new Map<string, AnyTask | AnyWorkflow>();
   for (const spec of scenario.tasks) parts.set(spec.name, makeTask(spec, suffix));
   for (const spec of scenario.workflows ?? []) {
@@ -143,9 +148,11 @@ async function trace(scenario: Scenario, nc: NatsConnection, jsm: JetStreamManag
     else if (part === target) registrations.push({ workflow: part });
   }
   // The worker registers the workflow before the client can trigger it.
-  const worker = await new Worker({ servers, logger: quiet }, registrations).start();
+  const worker = await testWorker({ logger: quiet }, [
+    { project, connection: { servers }, tasks: registrations },
+  ]).start();
 
-  const client = await createClient({ servers });
+  const client = await createClient({ servers, project });
   for (let i = 0; i < (scenario.duplicate ? 2 : 1); i++) {
     await client.trigger(target as any, scenario.input, { runId });
   }
@@ -154,7 +161,7 @@ async function trace(scenario: Scenario, nc: NatsConnection, jsm: JetStreamManag
   const deadline = Date.now() + 10_000;
   terminal: while (Date.now() < deadline) {
     for (let step = 0; step <= lastStep; step++) {
-      const result = await readHistory(jsm, runId, step);
+      const result = await readHistory(jsm, project, runId, step);
       if (!result) break;
       if (result.status === "failed" || step === lastStep) break terminal;
     }

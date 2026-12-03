@@ -1,0 +1,33 @@
+[package]
+name = "tresle-server"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "tresle-server"
+path = "src/main.rs"
+
+[dependencies]
+async-nats.workspace = true
+axum = "0.8.9"
+base64 = "0.22"
+chrono.workspace = true
+futures-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+toml = "1"
+tracing.workspace = true
+tracing-subscriber = { workspace = true, features = ["fmt"] }
+tresle-results-store = { path = "../../packages/results_store" }
+tresle-worker = { path = "../../packages/worker" }
+
+[dev-dependencies]
+nanoid.workspace = true

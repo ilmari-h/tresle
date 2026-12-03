@@ -1,4 +1,4 @@
-use crate::{RunId, TaskId, WorkflowId, error::TaskError};
+use crate::{ProjectId, RunId, TaskId, WorkflowId, error::TaskError};
 use serde::{Deserialize, Serialize};
 use std::{future::Future, pin::Pin, sync::Arc};
 use tokio_util::sync::CancellationToken;
@@ -49,6 +49,7 @@ const fn default_factor() -> f64 {
 
 #[derive(Clone)]
 pub struct TaskContext {
+    pub project_id: ProjectId,
     pub task_id: TaskId,
     pub run_id: RunId,
     pub workflow_id: Option<WorkflowId>,
@@ -59,13 +60,13 @@ pub struct TaskContext {
 
 impl TaskContext {
     pub fn info(&self, message: impl AsRef<str>) {
-        tracing::info!(task_id = %self.task_id, run_id = %self.run_id, "{}", message.as_ref());
+        tracing::info!("{}", message.as_ref());
     }
     pub fn warn(&self, message: impl AsRef<str>) {
-        tracing::warn!(task_id = %self.task_id, run_id = %self.run_id, "{}", message.as_ref());
+        tracing::warn!("{}", message.as_ref());
     }
     pub fn error(&self, message: impl AsRef<str>) {
-        tracing::error!(task_id = %self.task_id, run_id = %self.run_id, "{}", message.as_ref());
+        tracing::error!("{}", message.as_ref());
     }
 }
 

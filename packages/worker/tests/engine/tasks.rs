@@ -165,10 +165,10 @@ async fn the_worker_ignores_forged_step_and_node_headers() {
     let node = json!({ "nodeId": format!("{}:9", run.id), "step": 9, "taskId": "forged" });
     headers.insert("Tresle-Node", node.to_string().as_str());
     w.publish(
-        protocol::task_subject(add.id(), add.version()),
+        protocol::task_subject(&w.project, add.id(), add.version()),
         headers,
         &json!({ "input": { "a": 2, "b": 3 } }),
-        &format!("{}:0", run.id),
+        &protocol::step_message_id(&w.project, &run.id, 0),
     )
     .await;
 

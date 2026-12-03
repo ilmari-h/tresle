@@ -20,6 +20,7 @@ async-trait.workspace = true
 bytes.workspace = true
 chrono.workspace = true
 futures-util.workspace = true
+gethostname.workspace = true
 nanoid.workspace = true
 napi = { workspace = true, optional = true }
 napi-derive = { workspace = true, optional = true }
@@ -30,6 +31,8 @@ thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
+tracing-subscriber.workspace = true
+tresle-results-store = { path = "../results_store" }
 
 [build-dependencies]
 napi-build.workspace = true
