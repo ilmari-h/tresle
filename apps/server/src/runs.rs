@@ -1,7 +1,7 @@
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use tresle_worker::{ErrorInfo, RunTaskNode, TaskOutcome, TaskResult};
 
 use crate::history::HistoryMessage;
@@ -149,6 +149,7 @@ impl Event {
 struct Receipt {
     status: TaskStatus,
     node: Option<RunTaskNode>,
+    at: String,
 }
 
 pub(crate) enum RunMessage {
@@ -173,11 +174,14 @@ pub(crate) fn parse_event(value: Value) -> Option<Event> {
     serde_json::from_value(value).ok()
 }
 
-/// One summary for each workflow run, newest first. A task triggered on its own is not in the list.
+/// One summary for each run, newest first. For a task triggered on its own, `workflow_id` is the
+/// task ID.
 pub(crate) fn run_list(messages: Vec<HistoryMessage>) -> Vec<RunSummary> {
-    // Both maps use the key `(project, run)`.
+    // All maps use the key `(project, run)`.
     let mut runs = HashMap::<(String, String), RunSummary>::new();
     let mut statuses = HashMap::<(String, String), BTreeMap<String, TaskStatus>>::new();
+    let mut standalone = HashSet::<(String, String)>::new();
+    let mut standalone_finished = HashMap::<(String, String), String>::new();
 
     for message in messages {
         let key = (message.project_id.clone(), message.run_id.clone());
@@ -185,8 +189,12 @@ pub(crate) fn run_list(messages: Vec<HistoryMessage>) -> Vec<RunSummary> {
             if let Ok(Receipt {
                 status,
                 node: Some(node),
+                at,
             }) = serde_json::from_value(message.value)
             {
+                if is_standalone(&node) {
+                    standalone_finished.insert(key.clone(), at);
+                }
                 statuses
                     .entry(key)
                     .or_default()
@@ -223,6 +231,25 @@ pub(crate) fn run_list(messages: Vec<HistoryMessage>) -> Vec<RunSummary> {
                 }
             }
             // The receipt comes after the task events, so an event does not replace a receipt.
+            Some(Event::TaskStarted { node, at, .. }) if is_standalone(&node) => {
+                standalone.insert(key.clone());
+                runs.entry(key.clone()).or_insert_with(|| RunSummary {
+                    project_id: message.project_id,
+                    run_id: message.run_id,
+                    workflow_id: node.task_id.to_string(),
+                    status: RunStatus::Running,
+                    started_at: at,
+                    finished_at: None,
+                    completed: 0,
+                    failed: 0,
+                    total: 0,
+                });
+                statuses
+                    .entry(key)
+                    .or_default()
+                    .entry(node.node_id)
+                    .or_insert(TaskStatus::Running);
+            }
             Some(Event::TaskStarted { node, .. } | Event::TaskRetrying { node, .. }) => {
                 statuses
                     .entry(key)
@@ -241,11 +268,26 @@ pub(crate) fn run_list(messages: Vec<HistoryMessage>) -> Vec<RunSummary> {
             run.completed = count(run_statuses.values(), TaskStatus::Completed);
             run.failed = count(run_statuses.values(), TaskStatus::Failed);
             run.total = run_statuses.len();
+            if let Some(at) = standalone_finished
+                .remove(&key)
+                .filter(|_| standalone.contains(&key))
+            {
+                run.status = if run.failed > 0 {
+                    RunStatus::Failed
+                } else {
+                    RunStatus::Completed
+                };
+                run.finished_at = Some(at);
+            }
             run
         })
         .collect();
     list.sort_by(|a, b| b.started_at.cmp(&a.started_at));
     list
+}
+
+fn is_standalone(node: &RunTaskNode) -> bool {
+    node.workflow_version.is_none() && node.workflow_path.is_empty()
 }
 
 fn count<'a>(statuses: impl Iterator<Item = &'a TaskStatus>, wanted: TaskStatus) -> usize {
@@ -707,7 +749,7 @@ mod tests {
     }
 
     #[test]
-    fn the_run_list_counts_the_tasks_of_each_workflow_run() {
+    fn the_run_list_counts_the_tasks_of_each_run() {
         let message = |run: &str, execution: Option<&str>, value: Value| HistoryMessage {
             project_id: "test".into(),
             run_id: run.into(),
@@ -718,7 +760,7 @@ mod tests {
             message(
                 "solo",
                 None,
-                json!({ "type": "task_started", "node": node(), "attempt": 1, "at": "2026-01-01T00:00:00.000Z" }),
+                json!({ "type": "task_started", "node": node(), "attempt": 1, "at": "2025-12-31T00:00:00.000Z" }),
             ),
             message(
                 "old",
@@ -756,7 +798,8 @@ mod tests {
             runs,
             [
                 ("new", RunStatus::Running, 0, 1),
-                ("old", RunStatus::Completed, 1, 1)
+                ("old", RunStatus::Completed, 1, 1),
+                ("solo", RunStatus::Running, 0, 1)
             ]
         );
     }

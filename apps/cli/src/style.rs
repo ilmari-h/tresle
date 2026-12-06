@@ -1,0 +1,150 @@
+use crate::api::{RunStatus, TaskStatus};
+use ratatui::{
+    style::{Color, Modifier, Style},
+    text::{Line, Span},
+};
+use std::io::IsTerminal;
+
+/// One animation frame lasts this long, in milliseconds.
+pub const FRAME_MS: u64 = 120;
+
+const SPIN: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+
+/// A worker whose last presence write is older than this is shown as late. Milliseconds.
+pub const LATE_AFTER_MS: i64 = 15_000;
+
+pub fn id() -> Style {
+    Style::new().add_modifier(Modifier::BOLD)
+}
+pub fn dim() -> Style {
+    Style::new().fg(Color::DarkGray)
+}
+pub fn label() -> Style {
+    Style::new().fg(Color::Blue)
+}
+pub fn version() -> Style {
+    Style::new().fg(Color::Cyan)
+}
+pub fn good() -> Style {
+    Style::new().fg(Color::Green)
+}
+pub fn bad() -> Style {
+    Style::new().fg(Color::Red)
+}
+pub fn warn() -> Style {
+    Style::new().fg(Color::Yellow)
+}
+
+pub fn worker_icon(late: bool) -> Span<'static> {
+    if late {
+        Span::styled("◌", warn())
+    } else {
+        Span::styled("●", good())
+    }
+}
+
+pub fn spin(frame: u64) -> Span<'static> {
+    Span::styled(SPIN[frame as usize % SPIN.len()], label())
+}
+
+/// `frame` animates the running icon. `None` gives a still icon.
+pub fn run_icon(status: RunStatus, frame: Option<u64>) -> Span<'static> {
+    match status {
+        RunStatus::Running => running(frame),
+        RunStatus::Completed => Span::styled("✓", good()),
+        RunStatus::Failed => Span::styled("✗", bad()),
+    }
+}
+
+/// `frame` animates the running icon. `None` gives a still icon.
+pub fn task_icon(status: TaskStatus, frame: Option<u64>) -> Span<'static> {
+    match status {
+        TaskStatus::Running => running(frame),
+        TaskStatus::Retrying => Span::styled("↻", warn()),
+        TaskStatus::Completed => Span::styled("✓", good()),
+        TaskStatus::Failed => Span::styled("✗", bad()),
+    }
+}
+
+fn running(frame: Option<u64>) -> Span<'static> {
+    match frame {
+        Some(frame) => spin(frame),
+        None => Span::styled("◐", label()),
+    }
+}
+
+pub fn run_status(status: RunStatus) -> Span<'static> {
+    match status {
+        RunStatus::Running => Span::styled("running", label()),
+        RunStatus::Completed => Span::styled("completed", good()),
+        RunStatus::Failed => Span::styled("failed", bad()),
+    }
+}
+
+/// `320ms`, `4.2s`, `3m 12s`, or `2h 5m`.
+pub fn duration(ms: u64) -> String {
+    match ms {
+        0..1_000 => format!("{ms}ms"),
+        1_000..60_000 => format!("{:.1}s", ms as f64 / 1_000.0),
+        60_000..3_600_000 => format!("{}m {}s", ms / 60_000, ms % 60_000 / 1_000),
+        _ => format!("{}h {}m", ms / 3_600_000, ms % 3_600_000 / 60_000),
+    }
+}
+
+pub fn now_ms() -> i64 {
+    chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now()).timestamp_millis()
+}
+
+/// Milliseconds from `at` (RFC 3339) to now. 0 for an invalid time.
+pub fn age_ms(at: &str) -> i64 {
+    chrono::DateTime::parse_from_rfc3339(at)
+        .map(|at| (now_ms() - at.timestamp_millis()).max(0))
+        .unwrap_or(0)
+}
+
+/// The tree prefix of an item at depth `depth`. `open[d]` is true when depth `d` has more items
+/// after this branch.
+pub fn branch(open: &[bool], last: bool) -> Span<'static> {
+    let mut prefix = String::from("  ");
+    for more in open {
+        prefix.push_str(if *more { "│  " } else { "   " });
+    }
+    prefix.push_str(if last { "└─ " } else { "├─ " });
+    Span::styled(prefix, dim())
+}
+
+/// Writes `lines` to stdout. Adds colors only when stdout is a terminal and `NO_COLOR` is not set.
+pub fn print(lines: &[Line<'_>]) {
+    let color = std::io::stdout().is_terminal()
+        && std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty());
+    for line in lines {
+        let mut text = String::new();
+        for span in &line.spans {
+            if color {
+                text.push_str(&ansi(span.style));
+                text.push_str(&span.content);
+                text.push_str("\x1b[0m");
+            } else {
+                text.push_str(&span.content);
+            }
+        }
+        println!("{text}");
+    }
+}
+
+fn ansi(style: Style) -> String {
+    let mut codes = Vec::new();
+    if style.add_modifier.contains(Modifier::BOLD) {
+        codes.push("1");
+    }
+    codes.push(match style.fg {
+        Some(Color::Red) => "31",
+        Some(Color::Green) => "32",
+        Some(Color::Yellow) => "33",
+        Some(Color::Blue) => "34",
+        Some(Color::Cyan) => "36",
+        Some(Color::DarkGray) => "90",
+        _ => "39",
+    });
+    format!("\x1b[{}m", codes.join(";"))
+}

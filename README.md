@@ -237,11 +237,28 @@ When a worker starts, each of its projects checks in with the server over the NA
 
 | Route | Response |
 |---|---|
-| `GET /api/runs?limit&cursor` | Workflow runs of all projects, newest first |
+| `GET /api/runs?limit&cursor` | Runs of all projects, newest first. For a standalone task run, `workflowId` is the task ID. |
 | `GET /api/runs/{projectId}/{runId}` | One run with its tasks and workflows |
 | `GET /api/runs/{projectId}/{runId}/status` | The same run, with durations |
 | `GET /api/workers` | Live workers, with their projects, tasks, workflow versions, host, and uptime |
 | `GET /api/projects` | Projects, with their task queues, workflow versions, and number of live workers |
+
+## CLI
+
+`apps/cli` builds the `tresle` command. It reads the API of the server at `--server` or `TRESLE_SERVER` (default `http://localhost:3000`).
+
+```sh
+cargo run -p tresle-cli -- workers
+```
+
+| Command | Shows |
+|---|---|
+| `tresle workers` | Live workers, with their projects, tasks, and workflows |
+| `tresle projects` | Projects, with their task queues and workflow versions |
+| `tresle runs [--project P] [--status S] [--limit N]` | Runs, newest first |
+| `tresle run <project> <run-id>` | One run, with its steps and its result |
+| `tresle watch <project> <run-id>` | One run, updated until it ends. Exits with 1 if the run fails. |
+
 
 ## JetStream layout
 

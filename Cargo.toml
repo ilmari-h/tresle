@@ -1,5 +1,5 @@
 [workspace]
-members = ["apps/server", "examples/rust", "packages/results_store", "packages/worker"]
+members = ["apps/cli", "apps/server", "examples/rust", "packages/results_store", "packages/worker"]
 resolver = "2"
 
 [workspace.package]
