@@ -1,11 +1,13 @@
 #[path = "common/mod.rs"]
 mod common;
 
-use common::{Counter, MemoryResultsStore, World, config, connection, counted};
+use common::{
+    Counter, MemoryResultsStore, WorkflowRegistration, World, config, connection, counted, project,
+};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use tresle_worker::{
-    ExecutionId, Project, Registration, ResultKey, ResultsStore, RunId, RunningWorker, TaskError,
+    ExecutionId, Registration, ResultKey, ResultsStore, RunId, RunningWorker, TaskError,
     TaskOutcome, TaskResult, Worker, protocol,
 };
 
@@ -14,7 +16,7 @@ async fn start(
     store: Arc<MemoryResultsStore>,
     registrations: impl IntoIterator<Item = Registration>,
 ) -> RunningWorker {
-    let project = Project::new(
+    let project = project(
         &w.project,
         connection(),
         registrations.into_iter().collect(),

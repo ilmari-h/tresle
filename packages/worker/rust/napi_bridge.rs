@@ -4,8 +4,9 @@ use crate::{
     config::ConnectionConfig,
     error::TaskError,
     logging::{self, Line, LineSink},
-    model::{Handler, RetryPolicy},
-    task::{Project, WorkflowStep},
+    model::Handler,
+    task::Project,
+    tresle_tasks::{RetryPolicy, WorkflowStep},
     worker,
 };
 use async_trait::async_trait;

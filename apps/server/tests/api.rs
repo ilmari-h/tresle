@@ -10,9 +10,23 @@ use tresle_server::{
     auth::{Keys, Role},
 };
 use tresle_worker::{
-    Client, ConnectionConfig, Project, ProjectId, RunningWorker, StreamMode, Task, TaskError,
-    Worker, WorkerConfig, Workflow,
+    Client, ConnectionConfig, Project, ProjectId, RunningWorker, StreamMode, Task, TaskContext,
+    TaskError, Worker, WorkerConfig, Workflow,
 };
+
+struct Echo;
+
+impl Task for Echo {
+    const ID: &'static str = "echo";
+    const VERSION: u32 = 2;
+    type Input = i64;
+    type Output = i64;
+    type Deps = ();
+
+    async fn run((): (), input: i64, _: TaskContext) -> Result<i64, TaskError> {
+        Ok(input)
+    }
+}
 
 fn connection() -> ConnectionConfig {
     ConnectionConfig {
@@ -104,20 +118,10 @@ impl Fixture {
         body
     }
 
-    fn task(&self) -> Task<i64, i64> {
-        Task::new(
-            format!("echo-{}", self.suffix),
-            2,
-            (),
-            |(), input: i64, _| async move { Ok::<_, TaskError>(input) },
-        )
-        .unwrap()
-    }
-
-    async fn worker(&self, registrations: Vec<tresle_worker::Registration>) -> RunningWorker {
+    async fn worker(&self, register: impl FnOnce(Project) -> Project) -> RunningWorker {
         Worker::new(
             WorkerConfig::default(),
-            vec![Project::new(&self.project, connection(), registrations).unwrap()],
+            vec![register(Project::new(&self.project, connection()).unwrap())],
         )
         .start()
         .await
@@ -133,13 +137,9 @@ impl Fixture {
 #[tokio::test]
 async fn the_api_lists_the_live_workers_and_the_tasks_of_the_token() {
     let f = Fixture::start(None).await;
-    let task = f.task();
-    let workflow = Workflow::new(format!("flow-{}", f.suffix), task.reference()).unwrap();
+    let workflow = Workflow::new(format!("flow-{}", f.suffix), Echo).unwrap();
     let worker = f
-        .worker(vec![
-            workflow.clone().registration(),
-            task.clone().registration(4),
-        ])
+        .worker(|project| project.workflow(workflow.clone()).task(Echo, (), 4))
         .await;
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
@@ -155,7 +155,7 @@ async fn the_api_lists_the_live_workers_and_the_tasks_of_the_token() {
     };
     assert_eq!(workers.len(), 1, "{workers:?}");
     let registered = &workers[0];
-    assert_eq!(registered["tasks"][0]["taskId"], task.id().as_str());
+    assert_eq!(registered["tasks"][0]["taskId"], Echo::ID);
     assert_eq!(registered["tasks"][0]["concurrency"], 4);
     assert_eq!(
         registered["workflows"][0]["version"],
@@ -167,8 +167,8 @@ async fn the_api_lists_the_live_workers_and_the_tasks_of_the_token() {
         .unwrap()
         .clone();
     assert_eq!(tasks.len(), 1, "{tasks:?}");
-    assert_eq!(tasks[0]["taskId"], task.id().as_str());
-    assert_eq!(tasks[0]["version"], task.version());
+    assert_eq!(tasks[0]["taskId"], Echo::ID);
+    assert_eq!(tasks[0]["version"], Echo::VERSION);
     assert_eq!(tasks[0]["pending"], 0);
     assert_eq!(tasks[0]["inProgress"], 0);
     assert_eq!(tasks[0]["workers"], 1);
@@ -240,11 +240,10 @@ async fn tokens_valid_after_rejects_older_tokens() {
 #[tokio::test]
 async fn a_client_triggers_and_reads_a_run_through_the_api() {
     let f = Fixture::start(None).await;
-    let task = f.task();
-    let worker = f.worker(vec![task.clone().registration(1)]).await;
+    let worker = f.worker(|project| project.task(Echo, (), 1)).await;
 
     let body = json!({
-        "task": { "id": task.id(), "version": 2 },
+        "task": { "id": Echo::ID, "version": Echo::VERSION },
         "input": 5,
         "idempotency": { "key": "five", "ttlMs": 60_000 },
     });
@@ -260,7 +259,7 @@ async fn a_client_triggers_and_reads_a_run_through_the_api() {
 
     let client = Client::connect_api(&format!("http://{}", f.address), &f.token).unwrap();
     assert_eq!(client.project(), &f.project);
-    let run_id = client.trigger(&task, 7).await.unwrap().run_id;
+    let run_id = client.trigger(&Echo, 7).await.unwrap().run_id;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     let record = loop {
         if let Some(record) = client.get_history(&run_id, 0).await.unwrap() {

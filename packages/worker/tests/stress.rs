@@ -1,6 +1,6 @@
 mod common;
 
-use common::{World, connection, serial};
+use common::{WorkflowRegistration, World, connection, serial};
 use futures_util::{StreamExt, future::join_all};
 use serde_json::{Value, json};
 use std::{
@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 use tresle_worker::{
-    Client, ExecutionId, Registration, RetryPolicy, RunId, RunningWorker, Task, TaskContext,
+    Client, DynamicTask, ExecutionId, Registration, RetryPolicy, RunId, RunningWorker, TaskContext,
     TaskError, Workflow, protocol,
 };
 
@@ -92,9 +92,9 @@ impl Drop for Track {
 
 #[derive(Clone)]
 struct Tasks {
-    add: Task<Value, Value>,
-    double: Task<Value, Value>,
-    finish: Task<Value, Value>,
+    add: DynamicTask<Value, Value>,
+    double: DynamicTask<Value, Value>,
+    finish: DynamicTask<Value, Value>,
     wf: Workflow<Value, Value>,
 }
 

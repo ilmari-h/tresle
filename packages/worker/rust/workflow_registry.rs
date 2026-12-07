@@ -2,7 +2,7 @@ use crate::{
     ProjectId, WorkflowId, WorkflowVersion,
     error::WorkerError,
     protocol::{self, WORKFLOWS_STREAM},
-    task::{WorkflowStep, workflow_version},
+    tresle_tasks::{WorkflowStep, workflow_version},
 };
 use async_nats::jetstream::{self, message::PublishMessage, stream::LastRawMessageErrorKind};
 use bytes::Bytes;

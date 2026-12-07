@@ -3061,13 +3061,21 @@ dependencies = [
 ]
 
 [[package]]
-name = "tresle-example-rust"
+name = "tresle-example-tasks"
 version = "0.1.0"
 dependencies = [
- "async-trait",
  "serde",
+ "tokio",
+ "tresle-tasks",
+]
+
+[[package]]
+name = "tresle-example-worker"
+version = "0.1.0"
+dependencies = [
  "serde_json",
  "tokio",
+ "tresle-example-tasks",
  "tresle-worker",
 ]
 
@@ -3088,6 +3096,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "tresle-tasks",
 ]
 
 [[package]]
@@ -3118,6 +3127,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "tresle-tasks"
+version = "0.1.0"
+dependencies = [
+ "nanoid",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
 name = "tresle-worker"
 version = "0.1.0"
 dependencies = [
@@ -3142,6 +3164,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "tresle-results-store",
+ "tresle-tasks",
 ]
 
 [[package]]

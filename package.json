@@ -10,7 +10,7 @@
     "typecheck": "tsc -p .",
     "native:build": "bun run --cwd packages/worker build:native:debug",
     "test": "bun run native:build && bun test",
-    "test:rust": "cargo test -p tresle-worker --all-features",
+    "test:rust": "cargo test -p tresle-tasks -p tresle-worker --all-features",
     "test:stress": "cargo test -p tresle-worker --test stress -- --ignored --nocapture",
     "lint": "eslint . && prettier --check .",
     "lint:fix": "eslint --fix . && prettier --write .",

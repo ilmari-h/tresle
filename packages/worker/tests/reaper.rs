@@ -1,6 +1,6 @@
 mod common;
 
-use common::{World, serial};
+use common::{WorkflowRegistration, World, serial};
 use serde_json::{Value, json};
 use std::time::Duration;
 use tresle_worker::RetryPolicy;

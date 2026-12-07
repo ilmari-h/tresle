@@ -20,11 +20,32 @@ use std::{
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 use tresle_worker::{
-    Client, Composable, ConnectionConfig, ExecutionId, NatsResultsStore, Project, ProjectId,
-    Registration, ResultKey, ResultsStore, ResultsStoreError, RunId, RunningWorker, StreamMode,
-    Task, TaskContext, TaskError, TaskId, TaskResult, Triggerable, Worker, WorkerConfig, Workflow,
-    checkin, protocol,
+    Client, Composable, ConnectionConfig, DynamicTask, ExecutionId, IdError, NatsResultsStore,
+    Project, ProjectId, Registration, ResultKey, ResultsStore, ResultsStoreError, RunId,
+    RunningWorker, StreamMode, TaskContext, TaskError, TaskId, TaskResult, Triggerable, Worker,
+    WorkerConfig, Workflow, checkin, protocol,
 };
+
+/// A project with `registrations`, in the shape of the engine tests.
+pub fn project(
+    id: impl AsRef<str>,
+    connection: ConnectionConfig,
+    registrations: Vec<Registration>,
+) -> Result<Project, IdError> {
+    Ok(registrations
+        .into_iter()
+        .fold(Project::new(id, connection)?, Project::register))
+}
+
+pub trait WorkflowRegistration {
+    fn registration(self) -> Registration;
+}
+
+impl<I, O> WorkflowRegistration for Workflow<I, O> {
+    fn registration(self) -> Registration {
+        self.into()
+    }
+}
 
 pub const WAIT: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_millis(50);
@@ -147,7 +168,7 @@ impl World {
         format!("{name}-{}", self.suffix)
     }
 
-    pub fn task<I, O, F, Fut>(&self, name: &str, run: F) -> Task<I, O>
+    pub fn task<I, O, F, Fut>(&self, name: &str, run: F) -> DynamicTask<I, O>
     where
         I: DeserializeOwned + Send + 'static,
         O: Serialize + Send + 'static,
@@ -157,18 +178,14 @@ impl World {
         self.task_version(name, 1, run)
     }
 
-    pub fn task_version<I, O, F, Fut>(&self, name: &str, version: u32, run: F) -> Task<I, O>
+    pub fn task_version<I, O, F, Fut>(&self, name: &str, version: u32, run: F) -> DynamicTask<I, O>
     where
         I: DeserializeOwned + Send + 'static,
         O: Serialize + Send + 'static,
         F: Fn(I, TaskContext) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<O, TaskError>> + Send + 'static,
     {
-        let run = Arc::new(run);
-        Task::new(self.id(name), version, (), move |(), input, context| {
-            run(input, context)
-        })
-        .unwrap()
+        DynamicTask::new(self.id(name), version, run).unwrap()
     }
 
     pub fn workflow<I, O>(&self, name: &str, first: impl Composable<I, O>) -> Workflow<I, O> {
@@ -189,7 +206,7 @@ impl World {
     ) -> RunningWorker {
         let mut config = config();
         configure(&mut config);
-        let project = Project::new(
+        let project = project(
             &self.project,
             connection(),
             registrations.into_iter().collect(),

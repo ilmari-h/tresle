@@ -1,4 +1,4 @@
-use crate::common::{World, eventually, ok};
+use crate::common::{WorkflowRegistration, World, eventually, ok};
 use futures_util::TryStreamExt;
 use tresle_worker::protocol::{self, WorkerPresence};
 

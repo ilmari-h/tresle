@@ -1,11 +1,10 @@
 use crate::{
-    ExecutionId, ProjectId, RunId,
+    ExecutionId, ProjectId, RunId, Triggerable,
     api::{IdempotencyRequest, TriggerRequest, TriggerTarget},
     config::ConnectionConfig,
     error::WorkerError,
     nats::{connect, ensure_streams},
     protocol,
-    task::Triggerable,
     workflow_registry::NatsWorkflowRegistry,
 };
 use async_nats::jetstream::{self, message::PublishMessage, stream::LastRawMessageErrorKind};
@@ -112,23 +111,17 @@ impl Client {
     ) -> Result<TriggerResult, WorkerError> {
         let idempotency = target
             .idempotency(&input)
-            .map(|(ttl, key)| IdempotencyRequest {
-                key,
-                ttl_ms: ttl.as_millis() as u64,
+            .map(|idempotency| IdempotencyRequest {
+                key: idempotency.key,
+                ttl_ms: idempotency.ttl.as_millis() as u64,
             });
         let target = match target.workflow() {
-            Some((id, version)) => TriggerTarget::Workflow {
-                id: id.clone(),
-                version,
-            },
+            Some((id, version)) => TriggerTarget::Workflow { id, version },
             None => {
                 let (id, version) = target
                     .first_task()
                     .ok_or_else(|| WorkerError::Registration("a workflow has no tasks".into()))?;
-                TriggerTarget::Task {
-                    id: id.clone(),
-                    version,
-                }
+                TriggerTarget::Task { id, version }
             }
         };
         let input = serde_json::to_value(input).map_err(WorkerError::protocol)?;

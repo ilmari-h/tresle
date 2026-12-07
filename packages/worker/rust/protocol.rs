@@ -145,7 +145,7 @@ mod tests {
         task_id: String,
         task_version: u32,
         workflow_id: String,
-        workflow_steps: Vec<crate::task::WorkflowStep>,
+        workflow_steps: Vec<tresle_tasks::WorkflowStep>,
         workflow_version: String,
         run_id: String,
         step: u32,
@@ -197,7 +197,7 @@ mod tests {
             idempotency_subject(&project, task_id.as_str(), &fixture.idempotency_key),
             fixture.subjects["idempotency"]
         );
-        let version = crate::task::workflow_version(&fixture.workflow_steps);
+        let version = tresle_tasks::workflow_version(&fixture.workflow_steps);
         assert_eq!(version.as_str(), fixture.workflow_version);
         assert_eq!(
             workflow_subject(&project, &workflow_id, &version),

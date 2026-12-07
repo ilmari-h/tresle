@@ -38,6 +38,23 @@ const PROJECT_ID: Rule = Rule {
     allows: |character| character.is_ascii_alphanumeric() || character == '-',
 };
 
+/// The same check as [`TaskId`] parsing, for a compile-time task ID.
+pub(crate) const fn is_valid_id(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.is_empty() || bytes.len() > MAX_ID_BYTES {
+        return false;
+    }
+    let mut index = 0;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if !(byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-') {
+            return false;
+        }
+        index += 1;
+    }
+    true
+}
+
 fn validate(rule: &Rule, kind: &'static str, value: &str) -> Result<(), IdError> {
     if value.is_empty() {
         return Err(IdError::Empty { kind });
@@ -167,6 +184,25 @@ mod tests {
         assert!(ExecutionId::try_from("0").is_ok());
         assert!(TaskId::try_from("send-email").is_ok());
         assert!(WorkflowId::try_from("onboarding").is_ok());
+    }
+
+    #[test]
+    fn the_const_check_matches_the_task_id_rule() {
+        for value in [
+            "send-email",
+            "a_b",
+            "",
+            "a.b",
+            "a b",
+            "é",
+            &"t".repeat(MAX_ID_BYTES + 1),
+        ] {
+            assert_eq!(
+                is_valid_id(value),
+                TaskId::try_from(value).is_ok(),
+                "{value:?}"
+            );
+        }
     }
 
     #[test]

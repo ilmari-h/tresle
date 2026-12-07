@@ -1,9 +1,8 @@
 use crate::{
-    ProjectId, RunId, TaskId, WorkflowId, WorkflowVersion,
+    ProjectId, RunId, TaskContext, TaskId, WorkflowId, WorkflowVersion,
     config::WorkerConfig,
     error::{TaskError, WorkerError},
     logging::default_dispatch,
-    model::TaskContext,
     protocol::{self, IncomingTaskHeaders, RunTaskNode, TASKS_STREAM},
     task::{ErasedTask, Project, RegistrationItem},
     workflow_registry::{NatsWorkflowRegistry, WorkflowDefinition},
@@ -1236,7 +1235,7 @@ pub(crate) fn now() -> String {
 pub(crate) fn raw_task(
     id: TaskId,
     version: u32,
-    retry: crate::model::RetryPolicy,
+    retry: tresle_tasks::RetryPolicy,
     timeout_ms: Option<u64>,
     handler: crate::model::Handler,
     concurrency: usize,
@@ -1258,7 +1257,7 @@ pub(crate) fn raw_task(
 #[cfg(feature = "napi")]
 pub(crate) fn raw_workflow(
     id: WorkflowId,
-    steps: Vec<crate::task::WorkflowStep>,
+    steps: Vec<tresle_tasks::WorkflowStep>,
 ) -> crate::task::Registration {
     crate::task::Registration {
         item: RegistrationItem::Workflow { id, steps },

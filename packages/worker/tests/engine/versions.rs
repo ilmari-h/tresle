@@ -1,7 +1,7 @@
-use crate::common::{Counter, World, counted, ok};
+use crate::common::{Counter, WorkflowRegistration, World, counted, ok};
 use serde_json::json;
 use std::time::Duration;
-use tresle_worker::{Task, TaskError, TaskRef, protocol};
+use tresle_worker::{DynamicTask, TaskError, TaskRef, protocol};
 
 #[tokio::test]
 async fn a_worker_gets_only_the_messages_for_its_task_version() {
@@ -34,7 +34,7 @@ async fn a_workflow_run_keeps_the_task_versions_of_its_plan() {
     let v2_calls = Counter::default();
     let second_v2 = w.task_version("second", 2, counted(&v2_calls, |v: i64| v + 20));
     let wf_v2 = w
-        .workflow("wf", &w.task("first", ok(|v: i64| v)))
+        .workflow("wf", w.task("first", ok(|v: i64| v)))
         .then(&second_v2);
     w.worker([wf_v2.registration(), second_v2.registration(1)])
         .await;
@@ -111,10 +111,13 @@ async fn a_workflow_start_rejects_a_first_task_with_a_different_version() {
 
 #[test]
 fn a_task_cannot_have_version_zero() {
-    let task = Task::new("zero", 0, (), |(), input: i64, _| async move {
+    let task = DynamicTask::new("zero", 0, |input: i64, _| async move {
         Ok::<_, TaskError>(input)
     });
-    let error = task.err().expect("Task::new rejects version 0").to_string();
+    let error = task
+        .err()
+        .expect("DynamicTask::new rejects version 0")
+        .to_string();
     assert!(error.contains("version must be at least 1"), "{error}");
     assert!(TaskRef::<i64, i64>::new("zero", 0).is_err());
     assert!(TaskRef::<i64, i64>::new("one", 1).is_ok());

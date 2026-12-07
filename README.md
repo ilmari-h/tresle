@@ -98,49 +98,70 @@ await client.trigger(fulfillOrder, { orderId: "order-1042" });
 
 ### Rust
 
-The `tresle-worker` crate includes task and workflow definitions, the worker, and the client. Task dependencies are explicit. Use `()` for a task without dependencies, or pass a cloneable process-local handle such as an `Arc` or database pool.
+Two crates:
+
+| Crate | Use it in | Contents |
+|---|---|---|
+| `tresle-tasks` | the crate that defines the tasks | `Task`, `Workflow`, `TaskContext`, `TaskError`, `RetryPolicy`. No NATS. |
+| `tresle-worker` | the worker and the client | `Worker`, `Project`, `Client`. It also exports all of `tresle-tasks`. |
+
+A task is a type that implements `Task`. The type is the handle: a worker registers it, a workflow composes it, and a client triggers it. A bad `ID` or a `VERSION` of 0 stops the build.
 
 ```rust
+// The tasks crate. It depends only on tresle-tasks.
 use serde::{Deserialize, Serialize};
-use tresle_worker::{
-    Client, ConnectionConfig, Project, ProjectId, Task, TaskContext, TaskError, Worker,
-    WorkerConfig, Workflow,
-};
+use tresle_tasks::{IdError, Task, TaskContext, TaskError, Workflow};
 
-#[derive(Clone, Deserialize, Serialize)]
-struct AddInput { a: i64, b: i64 }
+#[derive(Deserialize, Serialize)]
+pub struct Order { pub order_id: String }
 
-#[derive(Clone, Serialize)]
-struct AddOutput { value: i64 }
+pub struct FetchOrder;
 
-async fn add(
-    (): (),
-    input: AddInput,
-    _context: TaskContext,
-) -> Result<AddOutput, TaskError> {
-    Ok(AddOutput { value: input.a + input.b })
+impl Task for FetchOrder {
+    const ID: &'static str = "fetch-order";
+    const VERSION: u32 = 1;
+    type Input = Order;
+    type Output = Order;
+    type Deps = Db;
+
+    async fn run(db: Db, input: Order, context: TaskContext) -> Result<Order, TaskError> {
+        context.info(format!("fetching {}", input.order_id));
+        db.order(&input.order_id).await
+    }
 }
 
-let connection = ConnectionConfig::default();
-let add = Task::new("add", 1, (), add)?;
-let workflow = Workflow::new("add-workflow", add.reference())?;
-let workflow_to_trigger = workflow.clone();
-
-let project = ProjectId::try_from("shop")?;
-let running = Worker::new(
-    WorkerConfig::default(),
-    vec![Project::new(
-        &project,
-        connection.clone(),
-        vec![workflow.registration(), add.registration(10)],
-    )?],
-).start().await?;
-
-let client = Client::connect(project, connection).await?;
-client.trigger(&workflow_to_trigger, AddInput { a: 1, b: 2 }).await?;
+pub fn fulfil_order() -> Result<Workflow<Order, Receipt>, IdError> {
+    Ok(Workflow::new("fulfil-order", FetchOrder)?.then(Charge).then(SendEmail))
+}
 ```
 
-See the complete runnable [Rust example](./examples/rust/src/main.rs).
+`Deps` is the process-local value that the worker gives to each run, for example a database pool. Use `()` for a task without dependencies. `RETRY`, `TIMEOUT_MS`, and `idempotency` have defaults. A task overrides only the ones it needs.
+
+```rust
+// The worker crate. It depends on tresle-worker and the tasks crate.
+use tresle_worker::{Client, ConnectionConfig, Project, Worker, WorkerConfig};
+
+let connection = ConnectionConfig::default();
+let running = Worker::new(
+    WorkerConfig::default(),
+    vec![
+        Project::new("shop", connection.clone())?
+            .task(FetchOrder, db.clone(), 10)
+            .task(Charge, payments.clone(), 4)
+            .task(SendEmail, (), 4)
+            .workflow(fulfil_order()?),
+    ],
+).start().await?;
+
+// A client needs tresle-worker and the tasks crate.
+let client = Client::connect("shop".parse()?, connection).await?;
+client.trigger(&fulfil_order()?, Order { order_id: "order-1042".into() }).await?;
+client.trigger(&SendEmail, receipt).await?;
+```
+
+To trigger a task that has no Rust type, for example a TypeScript task, use `TaskRef::<Input, Output>::new("send-email", 1)?`.
+
+See the complete runnable Rust example: [the tasks crate](./examples/rust/tasks/src/lib.rs) and [the worker](./examples/rust/worker/src/main.rs).
 
 ### NATS JetStream
 
@@ -187,8 +208,16 @@ const charge = task({
 ```
 
 ```rust
-let charge = Task::new("charge-card", 1, (), charge)?
-    .idempotency(Duration::from_secs(24 * 60 * 60), |input: &ChargeInput| input.order_id.clone());
+impl Task for ChargeCard {
+    // ID, VERSION, the types, and run
+    fn idempotency(input: &ChargeInput) -> Option<Idempotency> {
+        Some(Idempotency { ttl: Duration::from_secs(24 * 60 * 60), key: input.order_id.clone() })
+    }
+}
+
+let charge = Workflow::new("checkout", ChargeCard)?
+    .then(SendReceipt)
+    .idempotency(Duration::from_secs(60 * 60), |input: &ChargeInput| input.order_id.clone());
 ```
 
 `key` can also be a plain string in TypeScript. The scope of a key is the project and the task or workflow ID.
@@ -372,7 +401,7 @@ The consumers belong to tresle. The worker creates and updates them, and they us
 1. Start NATS: `docker compose up -d`.
 2. Install: `bun install`.
 3. Type-check: `bun run typecheck`.
-4. Test the engine: `bun run test:rust`. The Rust tests in `packages/worker/tests` cover workflows, retries, timeouts, concurrency, the reaper, and the streams.
+4. Test the engine: `bun run test:rust`. The Rust tests in `packages/worker/tests` cover workflows, retries, timeouts, concurrency, the reaper, and the streams. They build tasks at runtime with closures. `tests/engine/typed.rs` covers the `Task` trait.
 5. Test the TypeScript packages: `bun run test`. `tests/parity.test.ts` runs the scenarios in `tests/fixtures/parity` and compares the NATS traffic to the traces of the Rust worker and client. The other TypeScript tests cover only TypeScript behavior.
 6. Run the stress test: `bun run test:stress`.
 

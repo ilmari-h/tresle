@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{World, eventually};
+use common::{WorkflowRegistration, World, eventually};
 use futures_util::StreamExt;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -14,7 +14,7 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tresle_worker::{RetryPolicy, Task, TaskContext, TaskError, Workflow, protocol};
+use tresle_worker::{DynamicTask, RetryPolicy, TaskContext, TaskError, Workflow, protocol};
 
 #[derive(Deserialize)]
 struct Scenario {
@@ -56,7 +56,7 @@ struct WorkflowSpec {
 }
 
 enum Part {
-    Task(Task<Value, Value>),
+    Task(DynamicTask<Value, Value>),
     Workflow(Workflow<Value, Value>),
 }
 
@@ -64,7 +64,7 @@ fn fixtures() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/parity")
 }
 
-fn task(w: &World, spec: &TaskSpec) -> Task<Value, Value> {
+fn task(w: &World, spec: &TaskSpec) -> DynamicTask<Value, Value> {
     let (behavior, times) = (spec.behavior, spec.times);
     let mut task = w.task(
         &spec.name,

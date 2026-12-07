@@ -1,16 +1,11 @@
-use crate::common::{World, config, connection};
+use crate::common::{World, config, connection, project};
 use std::time::Duration;
-use tresle_worker::{Client, Project, ProjectId, Task, TaskContext, TaskError, Worker};
+use tresle_worker::{Client, DynamicTask, Project, ProjectId, TaskContext, TaskError, Worker};
 
-fn tagged(id: &str, tag: &'static str) -> Task<i64, String> {
-    Task::new(
-        id,
-        1,
-        (),
-        move |(), input: i64, context: TaskContext| async move {
-            Ok::<_, TaskError>(format!("{tag}:{}:{input}", context.project_id))
-        },
-    )
+fn tagged(id: &str, tag: &'static str) -> DynamicTask<i64, String> {
+    DynamicTask::new(id, 1, move |input: i64, context: TaskContext| async move {
+        Ok::<_, TaskError>(format!("{tag}:{}:{input}", context.project_id))
+    })
     .unwrap()
 }
 
@@ -23,13 +18,13 @@ async fn one_worker_keeps_two_projects_with_the_same_ids_apart() {
     w.worker_for(
         config(),
         vec![
-            Project::new(
+            project(
                 &alpha,
                 connection(),
                 vec![tagged(&task_id, "a").registration(1)],
             )
             .unwrap(),
-            Project::new(
+            project(
                 &beta,
                 connection(),
                 vec![tagged(&task_id, "b").registration(1)],
@@ -79,13 +74,13 @@ async fn no_task_runs_when_one_project_fails_its_check_in() {
     let error = Worker::new(
         config(),
         vec![
-            Project::new(
+            project(
                 &served,
                 connection(),
                 vec![tagged(&task_id, "a").registration(1)],
             )
             .unwrap(),
-            Project::new(
+            project(
                 &unserved,
                 connection(),
                 vec![tagged(&task_id, "b").registration(1)],
@@ -109,7 +104,7 @@ async fn no_task_runs_when_one_project_fails_its_check_in() {
 async fn a_worker_rejects_a_repeated_project() {
     let w = World::new().await;
     let project = || {
-        Project::new(
+        project(
             &w.project,
             connection(),
             vec![tagged(&w.id("echo"), "a").registration(1)],
@@ -127,5 +122,5 @@ async fn a_worker_rejects_a_repeated_project() {
 
 #[test]
 fn a_project_id_cannot_contain_the_consumer_name_separator() {
-    assert!(Project::new("billing_eu", connection(), vec![]).is_err());
+    assert!(Project::new("billing_eu", connection()).is_err());
 }

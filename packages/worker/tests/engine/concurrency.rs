@@ -2,9 +2,9 @@ use crate::common::{Gauge, World};
 use futures_util::future::join_all;
 use serde_json::Value;
 use std::time::Duration;
-use tresle_worker::Task;
+use tresle_worker::DynamicTask;
 
-fn tracked(w: &World, name: &str, gauge: &Gauge) -> Task<Value, ()> {
+fn tracked(w: &World, name: &str, gauge: &Gauge) -> DynamicTask<Value, ()> {
     let gauge = gauge.clone();
     w.task(name, move |_: Value, _| {
         let guard = gauge.enter();

@@ -1,4 +1,4 @@
-use crate::common::{Counter, World, counted, ok};
+use crate::common::{Counter, WorkflowRegistration, World, counted, ok};
 use serde_json::{Value, json};
 use std::time::Duration;
 use tresle_worker::{RunId, protocol};
