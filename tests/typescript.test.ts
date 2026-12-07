@@ -322,6 +322,9 @@ describe("workflows", () => {
       protocol.subjects.event,
     );
     expect(msgIds.step(projectId, runId, step)).toBe(protocol.messageIds.step);
+    expect(subjects.idempotency(projectId, protocol.taskId, protocol.idempotencyKey)).toBe(
+      protocol.subjects.idempotency,
+    );
   });
 
   test("the workflow version changes with the order and the task versions", () => {
@@ -449,7 +452,7 @@ describe("worker", () => {
     ]);
   });
 
-  test("one worker serves two projects with the same task ID and the same run ID", async () => {
+  test("one worker serves two projects with the same task ID", async () => {
     const id = `shared-${uid()}`;
     const make = (add: number) =>
       task({
@@ -467,20 +470,130 @@ describe("worker", () => {
     const alpha = await createClient({ servers, project: "alpha" });
     const beta = await createClient({ servers, project: "beta" });
     try {
-      const runId = `run-${uid()}`;
-      expect(await alpha.trigger(inAlpha, 1, { runId })).toEqual({ runId, enqueued: true });
-      expect(await beta.trigger(inBeta, 1, { runId })).toEqual({ runId, enqueued: true });
+      const inA = await alpha.trigger(inAlpha, 1);
+      const inB = await beta.trigger(inBeta, 1);
+      expect(inA.enqueued).toBeTrue();
+      expect(inB.enqueued).toBeTrue();
 
-      expect(await waitForHistory(runId, 0, 10_000, "alpha")).toMatchObject({
+      expect(await waitForHistory(inA.runId, 0, 10_000, "alpha")).toMatchObject({
         status: "completed",
         output: { project: "alpha", value: 2 },
       });
-      expect(await waitForHistory(runId, 0, 10_000, "beta")).toMatchObject({
+      expect(await waitForHistory(inB.runId, 0, 10_000, "beta")).toMatchObject({
         status: "completed",
         output: { project: "beta", value: 101 },
       });
-      expect(await alpha.getHistory(runId, 0)).toMatchObject({ output: { project: "alpha" } });
-      expect(await beta.getHistory(runId, 0)).toMatchObject({ output: { project: "beta" } });
+      expect(await alpha.getHistory(inA.runId, 0)).toMatchObject({
+        output: { project: "alpha" },
+      });
+      expect(await beta.getHistory(inB.runId, 0)).toMatchObject({ output: { project: "beta" } });
+    } finally {
+      await alpha.close();
+      await beta.close();
+    }
+  });
+});
+
+describe("idempotency", () => {
+  function counting(idempotency: Parameters<typeof task>[0]["idempotency"]) {
+    const calls: unknown[] = [];
+    const counted = task({
+      id: `idem-${uid()}`,
+      version: 1,
+      input: z.object({ orderId: z.string(), n: z.number() }),
+      idempotency,
+      run: (input) => {
+        calls.push(input);
+        return input.n;
+      },
+    });
+    return { counted, calls };
+  }
+
+  test("an invalid ttl throws", () => {
+    for (const ttl of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(() =>
+        task({
+          id: "idem-bad",
+          version: 1,
+          input: z.object({}),
+          idempotency: { ttl, key: "k" },
+          run: () => {},
+        }),
+      ).toThrow(/idempotency.ttl/);
+    }
+  });
+
+  test("the same key gives the same run ID and one run", async () => {
+    const { counted, calls } = counting({ ttl: 60_000, key: "nightly" });
+    await start([counted]);
+
+    const first = await client.trigger(counted, { orderId: "a", n: 1 });
+    const second = await client.trigger(counted, { orderId: "b", n: 2 });
+
+    expect(first.enqueued).toBeTrue();
+    expect(second).toEqual({ runId: first.runId, enqueued: false });
+    expect(await waitForHistory(first.runId, 0)).toMatchObject({ status: "completed", output: 1 });
+    await Bun.sleep(500);
+    expect(calls).toHaveLength(1);
+  });
+
+  test("a key function of the input selects the run", async () => {
+    const { counted, calls } = counting({ ttl: 60_000, key: (input) => input.orderId });
+    await start([counted]);
+
+    const first = await client.trigger(counted, { orderId: "o-1", n: 1 });
+    const same = await client.trigger(counted, { orderId: "o-1", n: 2 });
+    const other = await client.trigger(counted, { orderId: "o-2", n: 3 });
+
+    expect(same).toEqual({ runId: first.runId, enqueued: false });
+    expect(other.enqueued).toBeTrue();
+    expect(other.runId).not.toBe(first.runId);
+    expect(await waitForHistory(first.runId, 0)).toMatchObject({ output: 1 });
+    expect(await waitForHistory(other.runId, 0)).toMatchObject({ output: 3 });
+    await Bun.sleep(500);
+    expect(calls).toHaveLength(2);
+  });
+
+  test("the same key starts a new run after the ttl", async () => {
+    const { counted, calls } = counting({ ttl: 1000, key: "short" });
+    await start([counted]);
+
+    const first = await client.trigger(counted, { orderId: "a", n: 1 });
+    await waitForHistory(first.runId, 0);
+    await Bun.sleep(2500);
+    const second = await client.trigger(counted, { orderId: "a", n: 2 });
+
+    expect(second.enqueued).toBeTrue();
+    expect(second.runId).not.toBe(first.runId);
+    expect(await waitForHistory(second.runId, 0)).toMatchObject({ output: 2 });
+    expect(calls).toHaveLength(2);
+  });
+
+  test("the key is unique in a project, not across projects", async () => {
+    const { counted, calls } = counting({ ttl: 60_000, key: "shared" });
+    const [alphaProject, betaProject] = [`idem-a-${uid()}`, `idem-b-${uid()}`];
+    const worker = await testWorker({}, [
+      { project: alphaProject, connection: { servers }, tasks: [{ task: counted }] },
+      { project: betaProject, connection: { servers }, tasks: [{ task: counted }] },
+    ]).start();
+    running.push(worker);
+    const alpha = await createClient({ servers, project: alphaProject });
+    const beta = await createClient({ servers, project: betaProject });
+    try {
+      const inA = await alpha.trigger(counted, { orderId: "a", n: 1 });
+      const inB = await beta.trigger(counted, { orderId: "a", n: 2 });
+
+      expect(inA.enqueued).toBeTrue();
+      expect(inB.enqueued).toBeTrue();
+      expect(inB.runId).not.toBe(inA.runId);
+      expect(await waitForHistory(inA.runId, 0, 10_000, alphaProject)).toMatchObject({
+        output: 1,
+      });
+      expect(await waitForHistory(inB.runId, 0, 10_000, betaProject)).toMatchObject({
+        output: 2,
+      });
+      expect(calls).toHaveLength(2);
     } finally {
       await alpha.close();
       await beta.close();

@@ -1,8 +1,6 @@
+use super::Project;
 use crate::ServerError;
-use async_nats::jetstream::{
-    self,
-    consumer::{DeliverPolicy, pull::OrderedConfig},
-};
+use async_nats::jetstream::consumer::{DeliverPolicy, pull::OrderedConfig};
 use futures_util::{StreamExt, TryStreamExt};
 use serde_json::Value;
 use std::time::Duration;
@@ -20,9 +18,22 @@ pub(crate) struct HistoryMessage {
     pub value: Value,
 }
 
-/// Reads all messages that match `filter`, oldest first.
-pub(crate) async fn read_history(
-    context: &jetstream::Context,
+impl Project {
+    /// The messages of the project below `tresle.history.<project>.<suffix>`, oldest first.
+    pub(super) async fn read_history(
+        &self,
+        suffix: &str,
+    ) -> Result<Vec<HistoryMessage>, ServerError> {
+        read_history(
+            &self.context,
+            format!("tresle.history.{}.{suffix}", self.id),
+        )
+        .await
+    }
+}
+
+async fn read_history(
+    context: &async_nats::jetstream::Context,
     filter: String,
 ) -> Result<Vec<HistoryMessage>, ServerError> {
     let stream = context

@@ -14,6 +14,7 @@ export const HISTORY_STREAM = "TRESLE_HISTORY";
 export const RESULTS_STREAM = "TRESLE_RESULTS";
 export const WORKFLOWS_STREAM = "TRESLE_WORKFLOWS";
 export const ADVISORIES_STREAM = "TRESLE_ADVISORIES";
+export const IDEMPOTENCY_STREAM = "TRESLE_IDEMPOTENCY";
 
 export const Header = {
   RunId: "Tresle-Run-Id",
@@ -49,6 +50,13 @@ export const subjects = {
     assertValidProjectId(project);
     assertValidRunId(runId);
     return `tresle.history.${project}.${runId}.event.${eventId}`;
+  },
+  /** The hash is the first 32 hex characters of the SHA-256 of the UTF-8 key. */
+  idempotency: (project: string, targetId: string, key: string) => {
+    assertValidProjectId(project);
+    assertValidId("idempotency target id", targetId);
+    const hash = createHash("sha256").update(key).digest("hex").slice(0, 32);
+    return `tresle.idempotency.${project}.${targetId}.${hash}`;
   },
   maxDeliveriesAdvisory: `$JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES.${TASKS_STREAM}.*`,
 };
@@ -117,6 +125,14 @@ export const DEFAULT_STREAMS: readonly StreamConfig[] = [
     storage: StorageType.File,
     max_age: nanos(7 * DAY_MS),
   },
+  {
+    name: IDEMPOTENCY_STREAM,
+    subjects: ["tresle.idempotency.>"],
+    retention: RetentionPolicy.Limits,
+    storage: StorageType.File,
+    max_msgs_per_subject: 1,
+    allow_msg_ttl: true,
+  },
 ];
 
 /** "create": create a missing stream. "require": throw if a stream is missing. Neither mode changes a stream that exists. */
@@ -167,6 +183,9 @@ async function ensureStream(
         `Set retention to "${cfg.retention}" (now "${existing.retention}") ` +
         `and include the subjects ${JSON.stringify(cfg.subjects)}.`,
     );
+  }
+  if (cfg.allow_msg_ttl && !existing.allow_msg_ttl) {
+    throw new Error(`stream ${cfg.name} is not compatible with tresle. Set allow_msg_ttl to true.`);
   }
 }
 

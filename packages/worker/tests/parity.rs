@@ -257,23 +257,42 @@ async fn trace(scenario: &Scenario) -> Vec<Value> {
     }
     w.worker(registrations).await;
 
-    let run_id = w.id("run");
     let triggers = if scenario.duplicate { 2 } else { 1 };
-    let (run, last_step) = match &parts[&scenario.target] {
+    let key = |_: &Value| "duplicate".to_owned();
+    let mut run_id = String::new();
+    let last_step = match &parts[&scenario.target] {
         Part::Task(task) => {
+            let task = if scenario.duplicate {
+                task.clone().idempotency(Duration::from_secs(60), key)
+            } else {
+                task.clone()
+            };
             for _ in 0..triggers {
-                w.trigger_as(&run_id, task, scenario.input.clone()).await;
+                run_id = w
+                    .trigger(&task, scenario.input.clone())
+                    .await
+                    .id
+                    .to_string();
             }
-            (w.run(&run_id), 0)
+            0
         }
         Part::Workflow(workflow) => {
+            let workflow = if scenario.duplicate {
+                workflow.clone().idempotency(Duration::from_secs(60), key)
+            } else {
+                workflow.clone()
+            };
             for _ in 0..triggers {
-                w.trigger_as(&run_id, workflow, scenario.input.clone())
-                    .await;
+                run_id = w
+                    .trigger(&workflow, scenario.input.clone())
+                    .await
+                    .id
+                    .to_string();
             }
-            (w.run(&run_id), workflow_steps(workflow) - 1)
+            workflow_steps(&workflow) - 1
         }
     };
+    let run = w.run(&run_id);
 
     eventually("a terminal result", || async {
         for step in 0..=last_step {
@@ -287,7 +306,25 @@ async fn trace(scenario: &Scenario) -> Vec<Value> {
         None
     })
     .await;
-    tap.settle(Duration::from_millis(500)).await
+    let entries = tap.settle(Duration::from_millis(500)).await;
+    without_run_id(entries, &run_id)
+}
+
+/// Replaces the random run ID with `$RUN_ID`. The body of an idempotency message is a run ID,
+/// also the run ID of a rejected claim.
+fn without_run_id(entries: Vec<Value>, run_id: &str) -> Vec<Value> {
+    entries
+        .into_iter()
+        .map(|mut entry| {
+            if entry["subject"]
+                .as_str()
+                .is_some_and(|subject| subject.starts_with("tresle.idempotency."))
+            {
+                entry["body"] = json!("$RUN_ID");
+            }
+            serde_json::from_str(&entry.to_string().replace(run_id, "$RUN_ID")).unwrap()
+        })
+        .collect()
 }
 
 fn workflow_steps(workflow: &Workflow<Value, Value>) -> u32 {

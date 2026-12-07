@@ -1,4 +1,4 @@
-use crate::{Projects, ServerError, run_list::RunList};
+use crate::ServerError;
 use axum::{
     Json,
     http::StatusCode,
@@ -6,31 +6,22 @@ use axum::{
 };
 use serde_json::json;
 
-#[derive(Clone)]
-pub(crate) struct AppState {
-    pub projects: Projects,
-    pub run_list: RunList,
-}
-
-pub(crate) struct ApiError(ServerError);
-
-impl IntoResponse for ApiError {
+impl IntoResponse for ServerError {
     fn into_response(self) -> Response {
-        let body = Json(json!({ "error": self.0.to_string() }));
-        (StatusCode::SERVICE_UNAVAILABLE, body).into_response()
+        error(StatusCode::SERVICE_UNAVAILABLE, &self.to_string())
     }
 }
 
-impl From<ServerError> for ApiError {
+impl From<ServerError> for Response {
     fn from(error: ServerError) -> Self {
-        Self(error)
+        error.into_response()
     }
+}
+
+pub(crate) fn error(status: StatusCode, message: &str) -> Response {
+    (status, Json(json!({ "error": message }))).into_response()
 }
 
 pub(crate) fn not_found() -> Response {
-    (
-        StatusCode::NOT_FOUND,
-        Json(json!({ "error": "Run not found" })),
-    )
-        .into_response()
+    error(StatusCode::NOT_FOUND, "Run not found")
 }

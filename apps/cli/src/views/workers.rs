@@ -32,50 +32,40 @@ pub fn lines(workers: &[Worker]) -> Vec<Line<'static>> {
             Span::styled(format!("  {}", facts.join(" · ")), style::dim()),
         ]));
 
-        for (p, project) in worker.projects.iter().enumerate() {
-            let last_project = p + 1 == worker.projects.len();
+        let count = worker.tasks.len() + worker.workflows.len();
+        let width = worker
+            .tasks
+            .iter()
+            .map(|task| task.task_id.len() + format!(" v{}", task.version).len())
+            .chain(
+                worker
+                    .workflows
+                    .iter()
+                    .map(|workflow| workflow.workflow_id.len() + workflow.version.len() + 2),
+            )
+            .max()
+            .unwrap_or(0);
+        for (t, task) in worker.tasks.iter().enumerate() {
             lines.push(Line::from(vec![
-                branch(&[], last_project),
-                Span::styled(project.project_id.clone(), style::label()),
+                branch(&[], t + 1 == count),
+                Span::raw(task.task_id.clone()),
+                Span::styled(format!(" v{}", task.version), style::version()),
+                Span::raw(
+                    " ".repeat(width - task.task_id.len() - format!(" v{}", task.version).len()),
+                ),
+                Span::styled(format!("  {} slots", task.concurrency), style::dim()),
             ]));
-            let count = project.tasks.len() + project.workflows.len();
-            let open = [!last_project];
-            let width = project
-                .tasks
-                .iter()
-                .map(|task| task.task_id.len() + format!(" v{}", task.version).len())
-                .chain(
-                    project
-                        .workflows
-                        .iter()
-                        .map(|workflow| workflow.workflow_id.len() + workflow.version.len() + 2),
-                )
-                .max()
-                .unwrap_or(0);
-            for (t, task) in project.tasks.iter().enumerate() {
-                lines.push(Line::from(vec![
-                    branch(&open, t + 1 == count),
-                    Span::raw(task.task_id.clone()),
-                    Span::styled(format!(" v{}", task.version), style::version()),
-                    Span::raw(
-                        " ".repeat(
-                            width - task.task_id.len() - format!(" v{}", task.version).len(),
-                        ),
-                    ),
-                    Span::styled(format!("  {} slots", task.concurrency), style::dim()),
-                ]));
-            }
-            for (w, workflow) in project.workflows.iter().enumerate() {
-                lines.push(Line::from(vec![
-                    branch(&open, project.tasks.len() + w + 1 == count),
-                    Span::raw(workflow.workflow_id.clone()),
-                    Span::styled(format!(" @{}", workflow.version), style::version()),
-                    Span::raw(
-                        " ".repeat(width - workflow.workflow_id.len() - workflow.version.len() - 2),
-                    ),
-                    Span::styled("  workflow", style::dim()),
-                ]));
-            }
+        }
+        for (w, workflow) in worker.workflows.iter().enumerate() {
+            lines.push(Line::from(vec![
+                branch(&[], worker.tasks.len() + w + 1 == count),
+                Span::raw(workflow.workflow_id.clone()),
+                Span::styled(format!(" @{}", workflow.version), style::version()),
+                Span::raw(
+                    " ".repeat(width - workflow.workflow_id.len() - workflow.version.len() - 2),
+                ),
+                Span::styled("  workflow", style::dim()),
+            ]));
         }
     }
     lines

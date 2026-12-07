@@ -6,13 +6,15 @@ use serde_json::Value;
 #[derive(Clone)]
 pub struct Api {
     base: String,
+    token: Option<String>,
     http: reqwest::Client,
 }
 
 impl Api {
-    pub fn new(base: &str) -> Self {
+    pub fn new(base: &str, token: Option<String>) -> Self {
         Self {
             base: base.trim_end_matches('/').to_owned(),
+            token,
             http: reqwest::Client::new(),
         }
     }
@@ -22,10 +24,21 @@ impl Api {
     }
 
     async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
+        self.send(self.http.get(format!("{}{path}", self.base)), path)
+            .await
+    }
+
+    async fn send<T: DeserializeOwned>(
+        &self,
+        request: reqwest::RequestBuilder,
+        path: &str,
+    ) -> Result<T> {
         let url = format!("{}{path}", self.base);
-        let response = self
-            .http
-            .get(&url)
+        let request = match &self.token {
+            Some(token) => request.bearer_auth(token),
+            None => request,
+        };
+        let response = request
             .send()
             .await
             .with_context(|| format!("cannot reach the tresle server at {}", self.base))?;
@@ -45,8 +58,8 @@ impl Api {
         Ok(self.get::<WorkerList>(&workers_path()).await?.workers)
     }
 
-    pub async fn projects(&self) -> Result<Vec<Project>> {
-        Ok(self.get::<ProjectList>(&projects_path()).await?.projects)
+    pub async fn tasks(&self) -> Result<Vec<TaskQueue>> {
+        Ok(self.get::<TaskList>(&tasks_path()).await?.tasks)
     }
 
     /// All pages of the run list, newest first, up to `limit` runs.
@@ -65,16 +78,28 @@ impl Api {
         Ok(runs)
     }
 
-    pub async fn run(&self, project: &str, run_id: &str) -> Result<RunDetail> {
-        self.get(&run_path(project, run_id)).await
+    pub async fn run(&self, run_id: &str) -> Result<RunDetail> {
+        self.get(&run_path(run_id)).await
+    }
+
+    /// Needs an admin token.
+    pub async fn mint_token(&self, project: &str, ttl: &str) -> Result<MintedToken> {
+        let body = serde_json::json!({ "project": project, "ttl": ttl });
+        self.send(
+            self.http
+                .post(format!("{}/api/tokens", self.base))
+                .json(&body),
+            "/api/tokens",
+        )
+        .await
     }
 }
 
 pub fn workers_path() -> String {
     "/api/workers".into()
 }
-pub fn projects_path() -> String {
-    "/api/projects".into()
+pub fn tasks_path() -> String {
+    "/api/tasks".into()
 }
 pub fn runs_path(cursor: Option<&str>) -> String {
     match cursor {
@@ -82,8 +107,15 @@ pub fn runs_path(cursor: Option<&str>) -> String {
         None => "/api/runs?limit=100".into(),
     }
 }
-pub fn run_path(project: &str, run_id: &str) -> String {
-    format!("/api/runs/{project}/{run_id}/status")
+pub fn run_path(run_id: &str) -> String {
+    format!("/api/runs/{run_id}")
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MintedToken {
+    pub token: String,
+    pub expires_at: String,
 }
 
 #[derive(Deserialize)]
@@ -100,13 +132,6 @@ pub struct Worker {
     pub pid: u32,
     pub updated_at: String,
     pub uptime_ms: u64,
-    pub projects: Vec<WorkerProject>,
-}
-
-#[derive(Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WorkerProject {
-    pub project_id: String,
     pub tasks: Vec<WorkerTask>,
     pub workflows: Vec<WorkerWorkflow>,
 }
@@ -127,17 +152,8 @@ pub struct WorkerWorkflow {
 }
 
 #[derive(Deserialize)]
-struct ProjectList {
-    projects: Vec<Project>,
-}
-
-#[derive(Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Project {
-    pub project_id: String,
-    pub workers: usize,
-    pub tasks: Vec<TaskQueue>,
-    pub workflows: Vec<WorkflowVersions>,
+struct TaskList {
+    tasks: Vec<TaskQueue>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -148,13 +164,6 @@ pub struct TaskQueue {
     pub pending: u64,
     pub in_progress: usize,
     pub workers: usize,
-}
-
-#[derive(Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WorkflowVersions {
-    pub workflow_id: String,
-    pub versions: Vec<String>,
 }
 
 #[derive(Deserialize)]

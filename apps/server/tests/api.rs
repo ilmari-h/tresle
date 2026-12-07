@@ -1,14 +1,17 @@
-use serde_json::Value;
-use std::time::Duration;
+use serde_json::{Value, json};
+use std::time::{Duration, SystemTime};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
 };
 use tokio_util::sync::CancellationToken;
-use tresle_server::Server;
+use tresle_server::{
+    Server, ServerError,
+    auth::{Keys, Role},
+};
 use tresle_worker::{
-    ConnectionConfig, Project, ProjectId, StreamMode, Task, TaskError, Worker, WorkerConfig,
-    Workflow,
+    Client, ConnectionConfig, Project, ProjectId, RunningWorker, StreamMode, Task, TaskError,
+    Worker, WorkerConfig, Workflow,
 };
 
 fn connection() -> ConnectionConfig {
@@ -19,106 +22,270 @@ fn connection() -> ConnectionConfig {
     }
 }
 
-async fn get(address: std::net::SocketAddr, path: &str) -> Value {
-    let mut stream = TcpStream::connect(address).await.unwrap();
-    let request = format!("GET {path} HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n");
-    stream.write_all(request.as_bytes()).await.unwrap();
-    let mut response = String::new();
-    stream.read_to_string(&mut response).await.unwrap();
-    let (head, body) = response.split_once("\r\n\r\n").unwrap();
-    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
-    serde_json::from_str(body).unwrap()
+struct Fixture {
+    suffix: String,
+    project: ProjectId,
+    address: std::net::SocketAddr,
+    /// A project token of `project`.
+    token: String,
+    admin: String,
+    stop: CancellationToken,
+    serving: tokio::task::JoinHandle<Result<(), ServerError>>,
+}
+
+impl Fixture {
+    async fn start(tokens_valid_after: Option<SystemTime>) -> Self {
+        let suffix = nanoid::nanoid!(8, &nanoid::alphabet::SAFE[2..]).to_lowercase();
+        let project = ProjectId::try_from(format!("api-{suffix}")).unwrap();
+        // Creates the streams, so that the routes find them also with no worker.
+        Client::connect(project.clone(), connection())
+            .await
+            .unwrap()
+            .close()
+            .await
+            .unwrap();
+        let pem = Keys::generate_pem().unwrap();
+        let minter = Keys::from_pem(&pem).unwrap();
+        let mut builder = Server::builder()
+            .signing_key(Keys::from_pem(&pem).unwrap())
+            .project_with_nats_store(project.clone(), connection());
+        if let Some(after) = tokens_valid_after {
+            builder = builder.tokens_valid_after(project.clone(), after);
+        }
+        let server = builder.build().await.unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let stop = CancellationToken::new();
+        let serving = tokio::spawn(server.serve(listener, stop.clone()));
+        let hour = Duration::from_secs(3600);
+        let (token, _) = minter
+            .mint(Role::Project, Some(project.clone()), hour)
+            .unwrap();
+        let (admin, _) = minter.mint(Role::Admin, None, hour).unwrap();
+        Self {
+            suffix,
+            project,
+            address,
+            token,
+            admin,
+            stop,
+            serving,
+        }
+    }
+
+    /// The status and the JSON body.
+    async fn call(
+        &self,
+        method: &str,
+        path: &str,
+        token: Option<&str>,
+        body: Option<Value>,
+    ) -> (u16, Value) {
+        let mut stream = TcpStream::connect(self.address).await.unwrap();
+        let body = body.map(|body| body.to_string()).unwrap_or_default();
+        let auth = token
+            .map(|token| format!("Authorization: Bearer {token}\r\n"))
+            .unwrap_or_default();
+        let request = format!(
+            "{method} {path} HTTP/1.1\r\nHost: test\r\nConnection: close\r\n{auth}Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).await.unwrap();
+        let (head, body) = response.split_once("\r\n\r\n").unwrap();
+        let status = head[9..12].parse().unwrap();
+        (status, serde_json::from_str(body).unwrap_or(Value::Null))
+    }
+
+    async fn get(&self, path: &str) -> Value {
+        let (status, body) = self.call("GET", path, Some(&self.token), None).await;
+        assert_eq!(status, 200, "GET {path}: {body}");
+        body
+    }
+
+    fn task(&self) -> Task<i64, i64> {
+        Task::new(
+            format!("echo-{}", self.suffix),
+            2,
+            (),
+            |(), input: i64, _| async move { Ok::<_, TaskError>(input) },
+        )
+        .unwrap()
+    }
+
+    async fn worker(&self, registrations: Vec<tresle_worker::Registration>) -> RunningWorker {
+        Worker::new(
+            WorkerConfig::default(),
+            vec![Project::new(&self.project, connection(), registrations).unwrap()],
+        )
+        .start()
+        .await
+        .unwrap()
+    }
+
+    async fn stop(self) {
+        self.stop.cancel();
+        self.serving.await.unwrap().unwrap();
+    }
 }
 
 #[tokio::test]
-async fn the_api_lists_the_live_workers_and_the_projects() {
-    let suffix = nanoid::nanoid!(8, &nanoid::alphabet::SAFE[2..]).to_lowercase();
-    let project = ProjectId::try_from(format!("api-{suffix}")).unwrap();
-    let server = Server::builder()
-        .project_with_nats_store(project.clone(), connection())
-        .build()
-        .await
-        .unwrap();
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let stop = CancellationToken::new();
-    let serving = tokio::spawn(server.serve(listener, stop.clone()));
-
-    let task = Task::new(
-        format!("echo-{suffix}"),
-        2,
-        (),
-        |(), input: i64, _| async move { Ok::<_, TaskError>(input) },
-    )
-    .unwrap();
-    let workflow = Workflow::new(format!("flow-{suffix}"), task.reference()).unwrap();
-    let worker = Worker::new(
-        WorkerConfig::default(),
-        vec![
-            Project::new(
-                &project,
-                connection(),
-                vec![
-                    workflow.clone().registration(),
-                    task.clone().registration(4),
-                ],
-            )
-            .unwrap(),
-        ],
-    )
-    .start()
-    .await
-    .unwrap();
+async fn the_api_lists_the_live_workers_and_the_tasks_of_the_token() {
+    let f = Fixture::start(None).await;
+    let task = f.task();
+    let workflow = Workflow::new(format!("flow-{}", f.suffix), task.reference()).unwrap();
+    let worker = f
+        .worker(vec![
+            workflow.clone().registration(),
+            task.clone().registration(4),
+        ])
+        .await;
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     let workers = loop {
-        let workers = get(address, "/api/workers").await;
-        let ours: Vec<Value> = workers["workers"]
+        let workers = f.get("/api/workers").await["workers"]
             .as_array()
             .unwrap()
-            .iter()
-            .filter(|worker| worker["projects"][0]["projectId"] == project.as_str())
-            .cloned()
-            .collect();
-        if !ours.is_empty() || tokio::time::Instant::now() > deadline {
-            break ours;
+            .clone();
+        if !workers.is_empty() || tokio::time::Instant::now() > deadline {
+            break workers;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     };
     assert_eq!(workers.len(), 1, "{workers:?}");
-    assert_eq!(workers[0]["sdk"], "rust");
-    let registered = &workers[0]["projects"][0];
+    let registered = &workers[0];
     assert_eq!(registered["tasks"][0]["taskId"], task.id().as_str());
-    assert_eq!(registered["tasks"][0]["version"], 2);
     assert_eq!(registered["tasks"][0]["concurrency"], 4);
     assert_eq!(
         registered["workflows"][0]["version"],
         workflow.version().as_str()
     );
 
-    let projects = get(address, "/api/projects").await;
-    let ours = &projects["projects"][0];
-    assert_eq!(ours["projectId"], project.as_str());
-    assert_eq!(ours["workers"], 1);
-    assert_eq!(ours["tasks"][0]["taskId"], task.id().as_str());
-    assert_eq!(ours["tasks"][0]["version"], 2);
-    assert_eq!(ours["tasks"][0]["workers"], 1);
-    assert_eq!(ours["workflows"][0]["workflowId"], workflow.id().as_str());
-    assert_eq!(
-        ours["workflows"][0]["versions"][0],
-        workflow.version().as_str()
-    );
+    let tasks = f.get("/api/tasks").await["tasks"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(tasks.len(), 1, "{tasks:?}");
+    assert_eq!(tasks[0]["taskId"], task.id().as_str());
+    assert_eq!(tasks[0]["version"], task.version());
+    assert_eq!(tasks[0]["pending"], 0);
+    assert_eq!(tasks[0]["inProgress"], 0);
+    assert_eq!(tasks[0]["workers"], 1);
 
     worker.stop().await.unwrap();
-    let workers = get(address, "/api/workers").await;
-    assert!(
-        !workers["workers"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|worker| worker["projects"][0]["projectId"] == project.as_str()),
-        "a stopped worker is gone: {workers}"
+    f.stop().await;
+}
+
+#[tokio::test]
+async fn each_route_checks_the_token() {
+    let f = Fixture::start(None).await;
+    for path in ["/api/workers", "/api/tasks", "/api/runs", "/api/runs/x"] {
+        let (status, _) = f.call("GET", path, None, None).await;
+        assert_eq!(status, 401, "GET {path} with no token");
+        let (status, _) = f.call("GET", path, Some("a.b.c"), None).await;
+        assert_eq!(status, 401, "GET {path} with an invalid token");
+        let (status, _) = f.call("GET", path, Some(&f.admin), None).await;
+        assert_eq!(status, 403, "GET {path} with an admin token");
+    }
+    let (status, _) = f
+        .call(
+            "POST",
+            "/api/tokens",
+            Some(&f.token),
+            Some(json!({ "project": f.project })),
+        )
+        .await;
+    assert_eq!(status, 403, "a project token cannot mint");
+    f.stop().await;
+}
+
+#[tokio::test]
+async fn an_admin_token_mints_a_project_token() {
+    let f = Fixture::start(None).await;
+    let (status, minted) = f
+        .call(
+            "POST",
+            "/api/tokens",
+            Some(&f.admin),
+            Some(json!({ "project": f.project, "ttl": "1h" })),
+        )
+        .await;
+    assert_eq!(status, 200, "{minted}");
+    assert!(minted["expiresAt"].as_str().is_some());
+    let token = minted["token"].as_str().unwrap();
+    let (status, _) = f.call("GET", "/api/tasks", Some(token), None).await;
+    assert_eq!(status, 200);
+
+    let (status, _) = f
+        .call(
+            "POST",
+            "/api/tokens",
+            Some(&f.admin),
+            Some(json!({ "project": "no-such-project" })),
+        )
+        .await;
+    assert_eq!(status, 400);
+    f.stop().await;
+}
+
+#[tokio::test]
+async fn tokens_valid_after_rejects_older_tokens() {
+    let f = Fixture::start(Some(SystemTime::now() + Duration::from_secs(3600))).await;
+    let (status, _) = f.call("GET", "/api/tasks", Some(&f.token), None).await;
+    assert_eq!(status, 401);
+    f.stop().await;
+}
+
+#[tokio::test]
+async fn a_client_triggers_and_reads_a_run_through_the_api() {
+    let f = Fixture::start(None).await;
+    let task = f.task();
+    let worker = f.worker(vec![task.clone().registration(1)]).await;
+
+    let body = json!({
+        "task": { "id": task.id(), "version": 2 },
+        "input": 5,
+        "idempotency": { "key": "five", "ttlMs": 60_000 },
+    });
+    let (status, first) = f
+        .call("POST", "/api/runs", Some(&f.token), Some(body.clone()))
+        .await;
+    assert_eq!((status, &first["enqueued"]), (200, &json!(true)), "{first}");
+    let (_, second) = f
+        .call("POST", "/api/runs", Some(&f.token), Some(body))
+        .await;
+    assert_eq!(second["runId"], first["runId"]);
+    assert_eq!(second["enqueued"], false);
+
+    let client = Client::connect_api(&format!("http://{}", f.address), &f.token).unwrap();
+    assert_eq!(client.project(), &f.project);
+    let run_id = client.trigger(&task, 7).await.unwrap().run_id;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let record = loop {
+        if let Some(record) = client.get_history(&run_id, 0).await.unwrap() {
+            break record;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "no result for {run_id}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    assert_eq!(
+        (record["status"].as_str(), &record["output"]),
+        (Some("completed"), &json!(7))
     );
-    stop.cancel();
-    serving.await.unwrap().unwrap();
+    let (status, _) = f
+        .call(
+            "GET",
+            &format!("/api/runs/{run_id}/steps/9"),
+            Some(&f.token),
+            None,
+        )
+        .await;
+    assert_eq!(status, 404);
+
+    worker.stop().await.unwrap();
+    f.stop().await;
 }

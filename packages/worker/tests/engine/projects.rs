@@ -1,6 +1,6 @@
 use crate::common::{World, config, connection};
 use std::time::Duration;
-use tresle_worker::{Client, Project, ProjectId, RunId, Task, TaskContext, TaskError, Worker};
+use tresle_worker::{Client, Project, ProjectId, Task, TaskContext, TaskError, Worker};
 
 fn tagged(id: &str, tag: &'static str) -> Task<i64, String> {
     Task::new(
@@ -39,27 +39,26 @@ async fn one_worker_keeps_two_projects_with_the_same_ids_apart() {
     )
     .await;
 
-    let task = tagged(&task_id, "client");
-    let run_id = RunId::try_from(w.id("run")).unwrap();
+    let task = tagged(&task_id, "client").idempotency(Duration::from_secs(60), |_| "same".into());
     let mut outputs = Vec::new();
+    let mut run_ids = Vec::new();
     for (project, input) in [(&alpha, 1), (&beta, 2)] {
         let client = Client::connect(project.clone(), connection())
             .await
             .unwrap();
-        let triggered = client
-            .trigger_with_run_id(&task, input, run_id.clone())
-            .await
-            .unwrap();
+        let triggered = client.trigger(&task, input).await.unwrap();
         assert!(
             triggered.enqueued,
-            "project {project} enqueues the same run ID"
+            "project {project} starts its own run for the same key"
         );
-        let mut run = w.run(run_id.as_str());
+        let mut run = w.run(&triggered.run_id);
         run.project = project.clone();
         outputs.push(run.output::<String>(0).await);
+        run_ids.push(triggered.run_id);
     }
 
     assert_eq!(outputs, [format!("a:{alpha}:1"), format!("b:{beta}:2")]);
+    assert_ne!(run_ids[0], run_ids[1]);
 }
 
 #[tokio::test]
@@ -71,11 +70,11 @@ async fn no_task_runs_when_one_project_fails_its_check_in() {
     w.serve(&served, None).await;
 
     let client = Client::connect(served.clone(), connection()).await.unwrap();
-    let run_id = RunId::try_from(w.id("run")).unwrap();
-    client
-        .trigger_with_run_id(&tagged(&task_id, "client"), 1, run_id.clone())
+    let run_id = client
+        .trigger(&tagged(&task_id, "client"), 1)
         .await
-        .unwrap();
+        .unwrap()
+        .run_id;
 
     let error = Worker::new(
         config(),
@@ -101,7 +100,7 @@ async fn no_task_runs_when_one_project_fails_its_check_in() {
     .to_string();
     assert!(error.contains(unserved.as_str()), "{error}");
 
-    let mut run = w.run(run_id.as_str());
+    let mut run = w.run(&run_id);
     run.project = served;
     run.assert_no_result(0, Duration::from_millis(500)).await;
 }

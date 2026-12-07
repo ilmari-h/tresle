@@ -1,3 +1,5 @@
+#[doc(hidden)]
+pub mod api;
 mod client;
 mod config;
 mod error;

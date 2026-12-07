@@ -4,7 +4,7 @@ use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use tresle_worker::{ErrorInfo, RunTaskNode, TaskOutcome, TaskResult};
 
-use crate::history::HistoryMessage;
+use crate::state::project::history::HistoryMessage;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -45,7 +45,7 @@ pub struct TaskView {
     pub output: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<ErrorInfo>,
-    /// Set only in the `/status` response.
+    /// Empty until `add_duration`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<u64>,
 }
@@ -84,7 +84,7 @@ pub struct RunDetail {
     pub input: Option<Value>,
     pub tasks: Vec<TaskView>,
     pub workflows: Vec<WorkflowView>,
-    /// Set only in the `/status` response.
+    /// Empty until `add_duration`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<u64>,
 }

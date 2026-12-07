@@ -17,7 +17,13 @@ async-nats.workspace = true
 axum = "0.8.9"
 base64 = "0.22"
 chrono.workspace = true
+clap = { version = "4.6.10", features = ["derive", "env"] }
+ed25519-dalek = { version = "3.0.0", features = ["pkcs8", "pem"] }
 futures-util.workspace = true
+getrandom = "0.4.3"
+nanoid.workspace = true
+humantime = "2.4.0"
+jsonwebtoken = { version = "10.4.0", features = ["rust_crypto"] }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
@@ -30,4 +36,4 @@ tresle-results-store = { path = "../../packages/results_store" }
 tresle-worker = { path = "../../packages/worker" }
 
 [dev-dependencies]
-nanoid.workspace = true
+tresle-worker = { path = "../../packages/worker", features = ["api"] }

@@ -9,7 +9,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use screen::Screen;
 use std::{io::IsTerminal, process::ExitCode, time::Duration};
 
-/// Inspect the workers, projects, and runs of a tresle server.
+/// Inspect the workers, tasks, and runs of a tresle server.
 #[derive(Parser)]
 #[command(name = "tresle", version)]
 struct Cli {
@@ -21,6 +21,9 @@ struct Cli {
         default_value = "http://localhost:3000"
     )]
     server: String,
+    /// A project token, or an admin token for `token create`.
+    #[arg(long, global = true, env = "TRESLE_TOKEN", hide_env_values = true)]
+    token: Option<String>,
     /// Print the raw API response as JSON.
     #[arg(long, global = true)]
     json: bool,
@@ -30,28 +33,39 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Live workers, with their projects, tasks, and workflows.
+    /// Live workers, with their tasks and workflows.
     Workers,
-    /// Projects, with their task queues and workflow versions.
-    Projects,
+    /// Task versions, with their queues and live workers.
+    Tasks,
     /// Runs, newest first.
     Runs {
-        #[arg(long)]
-        project: Option<String>,
         #[arg(long, value_enum)]
         status: Option<StatusFilter>,
         #[arg(long, default_value_t = 200)]
         limit: usize,
     },
     /// One run, with its steps and its result.
-    Run { project: String, run_id: String },
+    Run { run_id: String },
+    /// Tokens for the API.
+    #[command(subcommand)]
+    Token(TokenCommand),
     /// One run, updated until it ends. Exits with 1 if the run fails.
     Watch {
-        project: String,
         run_id: String,
         /// Milliseconds between two polls.
         #[arg(long, default_value_t = 1000)]
         interval: u64,
+    },
+}
+
+#[derive(Subcommand)]
+enum TokenCommand {
+    /// Mints a project token. Needs an admin token.
+    Create {
+        project: String,
+        /// For example `90d` or `12h`.
+        #[arg(long, default_value = "90d")]
+        ttl: String,
     },
 }
 
@@ -85,7 +99,7 @@ async fn main() -> ExitCode {
 }
 
 async fn run(cli: Cli) -> Result<ExitCode> {
-    let api = Api::new(&cli.server);
+    let api = Api::new(&cli.server, cli.token.clone());
     match cli.command {
         Command::Workers => {
             if cli.json {
@@ -94,23 +108,18 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             style::print(&views::workers::lines(&api.workers().await?));
             Ok(ExitCode::SUCCESS)
         }
-        Command::Projects => {
+        Command::Tasks => {
             if cli.json {
-                return print_json(&api, &api::projects_path()).await;
+                return print_json(&api, &api::tasks_path()).await;
             }
-            style::print(&views::projects::lines(&api.projects().await?));
+            style::print(&views::tasks::lines(&api.tasks().await?));
             Ok(ExitCode::SUCCESS)
         }
-        Command::Runs {
-            project,
-            status,
-            limit,
-        } => {
+        Command::Runs { status, limit } => {
             let runs: Vec<RunSummary> = api
                 .runs(usize::MAX)
                 .await?
                 .into_iter()
-                .filter(|run| project.as_ref().is_none_or(|p| &run.project_id == p))
                 .filter(|run| status.is_none_or(|s| s.matches(run.status)))
                 .take(limit)
                 .collect();
@@ -121,31 +130,37 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
-        Command::Run { project, run_id } => {
+        Command::Token(TokenCommand::Create { project, ttl }) => {
+            let minted = api.mint_token(&project, &ttl).await?;
             if cli.json {
-                return print_json(&api, &api::run_path(&project, &run_id)).await;
+                println!("{}", serde_json::to_string_pretty(&minted)?);
+            } else {
+                println!("{}", minted.token);
+                eprintln!("expires at {}", minted.expires_at);
             }
-            let run = api.run(&project, &run_id).await?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Run { run_id } => {
+            if cli.json {
+                return print_json(&api, &api::run_path(&run_id)).await;
+            }
+            let run = api.run(&run_id).await?;
             style::print(&views::run::lines(&run, None));
             Ok(exit_code(&run))
         }
-        Command::Watch {
-            project,
-            run_id,
-            interval,
-        } => {
+        Command::Watch { run_id, interval } => {
             // TODO: get run updates pushed (webhooks) instead of polling the run status.
             let interval = Duration::from_millis(interval.max(100));
             let load = {
                 let api = api.clone();
-                let (project, run_id) = (project.clone(), run_id.clone());
+                let run_id = run_id.clone();
                 move || {
                     let api = api.clone();
-                    let (project, run_id) = (project.clone(), run_id.clone());
-                    async move { api.run(&project, &run_id).await }
+                    let run_id = run_id.clone();
+                    async move { api.run(&run_id).await }
                 }
             };
-            // A wrong project or run ID fails here, before the screen opens.
+            // A wrong run ID fails here, before the screen opens.
             let first = load().await?;
             let run = if first.summary.status != RunStatus::Running {
                 Some(first)
@@ -171,7 +186,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                 return Ok(ExitCode::SUCCESS);
             };
             if cli.json {
-                return print_json(&api, &api::run_path(&project, &run_id)).await;
+                return print_json(&api, &api::run_path(&run_id)).await;
             }
             style::print(&views::run::lines(&run, None));
             Ok(exit_code(&run))

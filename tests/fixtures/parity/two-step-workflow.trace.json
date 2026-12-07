@@ -14,7 +14,7 @@
       "at": "$AT",
       "attempt": 1,
       "node": {
-        "nodeId": "run:0",
+        "nodeId": "$RUN_ID:0",
         "parentWorkflowId": "wf",
         "step": 0,
         "taskId": "add",
@@ -29,15 +29,15 @@
     "headers": {
       "Nats-Expected-Last-Subject-Sequence": "0"
     },
-    "subject": "tresle.history.project.run.0"
+    "subject": "tresle.history.project.$RUN_ID.0"
   },
   {
     "body": {
       "at": "$AT",
       "attempt": 1,
       "node": {
-        "nodeId": "run:1",
-        "parentNodeId": "run:0",
+        "nodeId": "$RUN_ID:1",
+        "parentNodeId": "$RUN_ID:0",
         "parentWorkflowId": "wf",
         "step": 1,
         "taskId": "double",
@@ -52,16 +52,16 @@
     "headers": {
       "Nats-Expected-Last-Subject-Sequence": "0"
     },
-    "subject": "tresle.history.project.run.1"
+    "subject": "tresle.history.project.$RUN_ID.1"
   },
   {
     "body": {
       "at": "$AT",
       "attempt": 1,
-      "eventId": "run:0:1:task_started",
+      "eventId": "$RUN_ID:0:1:task_started",
       "input": 1,
       "node": {
-        "nodeId": "run:0",
+        "nodeId": "$RUN_ID:0",
         "parentWorkflowId": "wf",
         "step": 0,
         "taskId": "add",
@@ -71,23 +71,23 @@
         ],
         "workflowVersion": "$WORKFLOW_VERSION"
       },
-      "runId": "run",
+      "runId": "$RUN_ID",
       "type": "task_started"
     },
     "headers": {
       "Nats-Expected-Last-Subject-Sequence": "0"
     },
-    "subject": "tresle.history.project.run.event.run:0:1:task_started"
+    "subject": "tresle.history.project.$RUN_ID.event.$RUN_ID:0:1:task_started"
   },
   {
     "body": {
       "at": "$AT",
       "attempt": 1,
-      "eventId": "run:1:1:task_started",
+      "eventId": "$RUN_ID:1:1:task_started",
       "input": 2,
       "node": {
-        "nodeId": "run:1",
-        "parentNodeId": "run:0",
+        "nodeId": "$RUN_ID:1",
+        "parentNodeId": "$RUN_ID:0",
         "parentWorkflowId": "wf",
         "step": 1,
         "taskId": "double",
@@ -97,33 +97,33 @@
         ],
         "workflowVersion": "$WORKFLOW_VERSION"
       },
-      "runId": "run",
+      "runId": "$RUN_ID",
       "type": "task_started"
     },
     "headers": {
       "Nats-Expected-Last-Subject-Sequence": "0"
     },
-    "subject": "tresle.history.project.run.event.run:1:1:task_started"
+    "subject": "tresle.history.project.$RUN_ID.event.$RUN_ID:1:1:task_started"
   },
   {
     "body": {
       "at": "$AT",
-      "eventId": "run:wf:workflow_completed",
-      "runId": "run",
+      "eventId": "$RUN_ID:wf:workflow_completed",
+      "runId": "$RUN_ID",
       "type": "workflow_completed",
       "workflowId": "wf"
     },
     "headers": {
       "Nats-Expected-Last-Subject-Sequence": "0"
     },
-    "subject": "tresle.history.project.run.event.run:wf:workflow_completed"
+    "subject": "tresle.history.project.$RUN_ID.event.$RUN_ID:wf:workflow_completed"
   },
   {
     "body": {
       "at": "$AT",
-      "eventId": "run:wf:workflow_started",
+      "eventId": "$RUN_ID:wf:workflow_started",
       "input": 1,
-      "runId": "run",
+      "runId": "$RUN_ID",
       "type": "workflow_started",
       "workflowId": "wf",
       "workflowPath": [
@@ -134,7 +134,7 @@
     "headers": {
       "Nats-Expected-Last-Subject-Sequence": "0"
     },
-    "subject": "tresle.history.project.run.event.run:wf:workflow_started"
+    "subject": "tresle.history.project.$RUN_ID.event.$RUN_ID:wf:workflow_started"
   },
   {
     "body": {
@@ -142,7 +142,7 @@
       "attempt": 1,
       "input": 1,
       "node": {
-        "nodeId": "run:0",
+        "nodeId": "$RUN_ID:0",
         "parentWorkflowId": "wf",
         "step": 0,
         "taskId": "add",
@@ -158,7 +158,7 @@
     "headers": {
       "Nats-Expected-Last-Subject-Sequence": "0"
     },
-    "subject": "tresle.result.project.run.0"
+    "subject": "tresle.result.project.$RUN_ID.0"
   },
   {
     "body": {
@@ -166,8 +166,8 @@
       "attempt": 1,
       "input": 2,
       "node": {
-        "nodeId": "run:1",
-        "parentNodeId": "run:0",
+        "nodeId": "$RUN_ID:1",
+        "parentNodeId": "$RUN_ID:0",
         "parentWorkflowId": "wf",
         "step": 1,
         "taskId": "double",
@@ -183,15 +183,15 @@
     "headers": {
       "Nats-Expected-Last-Subject-Sequence": "0"
     },
-    "subject": "tresle.result.project.run.1"
+    "subject": "tresle.result.project.$RUN_ID.1"
   },
   {
     "body": {
       "input": 1
     },
     "headers": {
-      "Nats-Msg-Id": "project:run:0",
-      "Tresle-Run-Id": "run",
+      "Nats-Msg-Id": "project:$RUN_ID:0",
+      "Tresle-Run-Id": "$RUN_ID",
       "Tresle-Workflow-Start": "wf",
       "Tresle-Workflow-Version": "$WORKFLOW_VERSION"
     },
@@ -200,8 +200,8 @@
   {
     "body": null,
     "headers": {
-      "Nats-Msg-Id": "project:run:1",
-      "Tresle-Run-Id": "run",
+      "Nats-Msg-Id": "project:$RUN_ID:1",
+      "Tresle-Run-Id": "$RUN_ID",
       "Tresle-Step": "1",
       "Tresle-Workflow": "wf",
       "Tresle-Workflow-Version": "$WORKFLOW_VERSION"

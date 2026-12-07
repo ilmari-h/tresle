@@ -40,6 +40,8 @@ pub enum WorkerError {
     Protocol(String),
     #[error("check-in failed: {0}")]
     CheckIn(String),
+    #[error("API error: {0}")]
+    Api(String),
     #[error(transparent)]
     ResultsStore(#[from] tresle_results_store::ResultsStoreError),
     #[error("task error: {0}")]

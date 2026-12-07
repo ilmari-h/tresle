@@ -32,15 +32,21 @@ bun run native:build >/dev/null
 docker run -d --rm --name tresle-playground-nats -p 4222:4222 nats:2.11 -js >/dev/null
 wait_for_port 4222
 
-./target/debug/tresle-server "$dir/server.toml" >"$logs/server.log" 2>&1 &
+./target/debug/tresle-server keygen --out "$logs/server.key" >/dev/null
+{ echo "signing_key = \"$logs/server.key\""; cat "$dir/server.toml"; } >"$logs/server.toml"
+./target/debug/tresle-server "$logs/server.toml" >"$logs/server.log" 2>&1 &
 wait_for_port 3000
+admin=$(./target/debug/tresle-server admin-token --config "$logs/server.toml")
 
 bun "$dir/worker.ts" reports,shop,billing >"$logs/worker-a.log" 2>&1 &
 bun "$dir/worker.ts" reports,shop >"$logs/worker-b.log" 2>&1 &
 sleep 3
 
 echo "logs: $logs"
-echo "CLI:  ./target/debug/tresle workers"
+echo "project tokens for the CLI:"
+for project in reports shop billing; do
+  echo "  export TRESLE_TOKEN=$(./target/debug/tresle --token "$admin" token create "$project" --ttl 1d 2>/dev/null)  # $project"
+done
 bun "$dir/trigger.ts"
 echo "the server and the workers still run. Press Ctrl-C to stop."
 wait

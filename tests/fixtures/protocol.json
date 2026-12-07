@@ -23,7 +23,8 @@
     "history": "tresle.history.sample-project.run-1.2",
     "result": "tresle.result.sample-project.run-1.2",
     "workflow": "tresle.workflow.sample-project.sample-workflow.fb1849a19688c323",
-    "event": "tresle.history.sample-project.run-1.event.run-1:2:1:task_started"
+    "event": "tresle.history.sample-project.run-1.event.run-1:2:1:task_started",
+    "idempotency": "tresle.idempotency.sample-project.sample-task.3bf8b157c4238eefe5ae4a66eca81c6b"
   },
   "consumers": {
     "task": "sample-project_task_sample-task_v3"
@@ -36,5 +37,6 @@
     "Tresle-Step": "2",
     "Tresle-Workflow": "sample-workflow",
     "Tresle-Workflow-Version": "fb1849a19688c323"
-  }
+  },
+  "idempotencyKey": "order-42"
 }

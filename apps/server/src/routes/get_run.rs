@@ -1,22 +1,18 @@
-use crate::{
-    http::{ApiError, AppState, not_found},
-    run_detail::read_run,
-};
+use crate::{auth::Caller, http::not_found, runs::now_ms};
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::Path,
     response::{IntoResponse, Response},
 };
 
-/// `GET /api/runs/{project_id}/{run_id}`: reads the run for each request.
+/// `GET /api/runs/{run_id}`: reads the run for each request.
 pub(crate) async fn handle(
-    State(state): State<AppState>,
-    Path((project_id, run_id)): Path<(String, String)>,
-) -> Result<Response, ApiError> {
-    Ok(
-        match read_run(&state.projects, &project_id, &run_id).await? {
-            Some(run) => Json(run).into_response(),
-            None => not_found(),
-        },
-    )
+    caller: Caller,
+    Path(run_id): Path<String>,
+) -> Result<Response, Response> {
+    let project = caller.project()?;
+    match project.run(&run_id, now_ms()).await? {
+        Some(run) => Ok(Json(run).into_response()),
+        None => Ok(not_found()),
+    }
 }

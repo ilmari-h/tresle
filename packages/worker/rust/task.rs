@@ -4,11 +4,27 @@ use crate::{
     model::{Handler, RetryPolicy, TaskContext},
 };
 use serde::{Serialize, de::DeserializeOwned};
-use std::{future::Future, marker::PhantomData, sync::Arc};
+use std::{future::Future, marker::PhantomData, sync::Arc, time::Duration};
 
-#[derive(Clone)]
+/// A trigger with the same key during `ttl` gives the run ID of the first trigger and starts no
+/// new run.
+pub struct Idempotency<I> {
+    pub(crate) ttl: Duration,
+    pub(crate) key: Arc<dyn Fn(&I) -> String + Send + Sync>,
+}
+
+impl<I> Clone for Idempotency<I> {
+    fn clone(&self) -> Self {
+        Self {
+            ttl: self.ttl,
+            key: self.key.clone(),
+        }
+    }
+}
+
 pub struct Task<I, O> {
     pub(crate) erased: ErasedTask,
+    idempotency: Option<Idempotency<I>>,
     marker: PhantomData<fn(I) -> O>,
 }
 
@@ -20,6 +36,16 @@ pub struct ErasedTask {
     pub retry: RetryPolicy,
     pub timeout_ms: Option<u64>,
     pub handler: Handler,
+}
+
+impl<I, O> Clone for Task<I, O> {
+    fn clone(&self) -> Self {
+        Self {
+            erased: self.erased.clone(),
+            idempotency: self.idempotency.clone(),
+            marker: PhantomData,
+        }
+    }
 }
 
 impl<I, O> Task<I, O>
@@ -72,6 +98,7 @@ where
                 timeout_ms: None,
                 handler,
             },
+            idempotency: None,
             marker: PhantomData,
         })
     }
@@ -83,6 +110,19 @@ where
 
     pub fn timeout_ms(mut self, timeout_ms: u64) -> Self {
         self.erased.timeout_ms = Some(timeout_ms);
+        self
+    }
+
+    /// `key` builds the idempotency key from the input. `ttl` has a resolution of one second.
+    pub fn idempotency(
+        mut self,
+        ttl: Duration,
+        key: impl Fn(&I) -> String + Send + Sync + 'static,
+    ) -> Self {
+        self.idempotency = Some(Idempotency {
+            ttl,
+            key: Arc::new(key),
+        });
         self
     }
 
@@ -155,11 +195,22 @@ pub struct WorkflowStep {
     pub workflow_path: Vec<WorkflowId>,
 }
 
-#[derive(Clone)]
 pub struct Workflow<I, O> {
     pub(crate) id: WorkflowId,
     pub(crate) steps: Vec<WorkflowStep>,
+    idempotency: Option<Idempotency<I>>,
     marker: PhantomData<fn(I) -> O>,
+}
+
+impl<I, O> Clone for Workflow<I, O> {
+    fn clone(&self) -> Self {
+        Self {
+            id: self.id.clone(),
+            steps: self.steps.clone(),
+            idempotency: self.idempotency.clone(),
+            marker: PhantomData,
+        }
+    }
 }
 
 /// A task or a workflow that a workflow can run as one of its parts.
@@ -207,6 +258,7 @@ impl<I, O> Workflow<I, O> {
         Ok(Self {
             id,
             steps,
+            idempotency: None,
             marker: PhantomData,
         })
     }
@@ -216,8 +268,23 @@ impl<I, O> Workflow<I, O> {
         Workflow {
             id: self.id,
             steps: self.steps,
+            idempotency: self.idempotency,
             marker: PhantomData,
         }
+    }
+
+    /// `key` builds the idempotency key from the workflow input. `ttl` has a resolution of one
+    /// second.
+    pub fn idempotency(
+        mut self,
+        ttl: Duration,
+        key: impl Fn(&I) -> String + Send + Sync + 'static,
+    ) -> Self {
+        self.idempotency = Some(Idempotency {
+            ttl,
+            key: Arc::new(key),
+        });
+        self
     }
 
     pub fn id(&self) -> &WorkflowId {
@@ -265,6 +332,11 @@ pub trait Triggerable<I> {
     fn first_task(&self) -> Option<(&TaskId, u32)>;
     #[doc(hidden)]
     fn workflow(&self) -> Option<(&WorkflowId, WorkflowVersion)>;
+    /// The TTL and the key for `input`, if this target has an idempotency setting.
+    #[doc(hidden)]
+    fn idempotency(&self, _input: &I) -> Option<(Duration, String)> {
+        None
+    }
 }
 
 impl<I, O> Triggerable<I> for Task<I, O> {
@@ -273,6 +345,11 @@ impl<I, O> Triggerable<I> for Task<I, O> {
     }
     fn workflow(&self) -> Option<(&WorkflowId, WorkflowVersion)> {
         None
+    }
+    fn idempotency(&self, input: &I) -> Option<(Duration, String)> {
+        self.idempotency
+            .as_ref()
+            .map(|idempotency| (idempotency.ttl, (idempotency.key)(input)))
     }
 }
 
@@ -293,6 +370,11 @@ impl<I, O> Triggerable<I> for Workflow<I, O> {
     }
     fn workflow(&self) -> Option<(&WorkflowId, WorkflowVersion)> {
         Some((&self.id, self.version()))
+    }
+    fn idempotency(&self, input: &I) -> Option<(Duration, String)> {
+        self.idempotency
+            .as_ref()
+            .map(|idempotency| (idempotency.ttl, (idempotency.key)(input)))
     }
 }
 

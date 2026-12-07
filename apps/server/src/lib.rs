@@ -1,16 +1,16 @@
-mod history;
+#![allow(clippy::result_large_err)]
+
+pub mod auth;
 mod http;
-mod presence;
-mod projects;
 mod routes;
-mod run_detail;
-mod run_list;
 mod runs;
-mod workers;
+mod state;
+
+use state::{Project, Projects};
 
 use async_nats::jetstream;
 use std::{collections::HashMap, sync::Arc};
-use tokio::{net::TcpListener, sync::RwLock, task::JoinSet};
+use tokio::{net::TcpListener, task::JoinSet};
 use tokio_util::sync::CancellationToken;
 use tracing::info;
 use tresle_results_store::{
@@ -19,11 +19,13 @@ use tresle_results_store::{
 };
 use tresle_worker::{ConnectionConfig, WorkerError};
 
-pub use projects::{ProjectListResponse, ProjectView, TaskQueueView, WorkflowVersionsView};
 pub use runs::{
     RunDetail, RunListResponse, RunStatus, RunSummary, TaskStatus, TaskView, WorkflowView,
 };
-pub use workers::{WorkerListResponse, WorkerProjectView, WorkerView};
+pub use state::project::{
+    tasks::{TaskListResponse, TaskQueueView},
+    workers::{WorkerListResponse, WorkerView},
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ServerError {
@@ -48,14 +50,7 @@ impl ServerError {
 /// The tresle server. It answers the worker check-ins and serves the run API.
 pub struct Server {
     projects: Projects,
-}
-
-pub(crate) type Projects = Arc<HashMap<ProjectId, Project>>;
-
-pub(crate) struct Project {
-    pub client: async_nats::Client,
-    pub context: jetstream::Context,
-    pub store: Arc<dyn ResultsStore>,
+    keys: Arc<auth::Keys>,
 }
 
 /// `None` as the store means the NATS store.
@@ -64,6 +59,8 @@ type ProjectSpec = (ProjectId, ConnectionConfig, Option<Arc<dyn ResultsStore>>);
 #[derive(Default)]
 pub struct ServerBuilder {
     projects: Vec<ProjectSpec>,
+    keys: Option<auth::Keys>,
+    tokens_valid_after: HashMap<ProjectId, u64>,
 }
 
 impl Server {
@@ -80,11 +77,11 @@ impl Server {
     ) -> Result<(), ServerError> {
         // Subscribe for all projects before the server reports that it is ready.
         let mut responders = Vec::with_capacity(self.projects.len());
-        for (id, project) in self.projects.iter() {
+        for project in self.projects.values() {
             responders.push(
                 CheckinResponder::subscribe(
                     project.client.clone(),
-                    id.clone(),
+                    project.id.clone(),
                     project.store.clone(),
                 )
                 .await?,
@@ -95,16 +92,14 @@ impl Server {
             checkins.spawn(responder.run(stop.child_token()));
         }
 
-        let run_list = Arc::new(RwLock::new(None));
-        let refresh = tokio::spawn(run_list::refresh(
-            self.projects.clone(),
-            run_list.clone(),
-            stop.child_token(),
-        ));
+        let mut refreshes = JoinSet::new();
+        for project in self.projects.values() {
+            refreshes.spawn(project.clone().refresh_runs(stop.child_token()));
+        }
 
-        let router = routes::router(http::AppState {
+        let router = routes::router(state::AppState {
             projects: self.projects.clone(),
-            run_list,
+            keys: self.keys.clone(),
         });
         info!(
             "serving check-ins for {} projects, listening on {}",
@@ -125,7 +120,7 @@ impl Server {
         };
         stop.cancel();
         while checkins.join_next().await.is_some() {}
-        let _ = refresh.await;
+        while refreshes.join_next().await.is_some() {}
         for project in self.projects.values() {
             let _ = project.client.drain().await;
         }
@@ -151,12 +146,30 @@ impl ServerBuilder {
         self
     }
 
+    /// The key pair that signs and checks the tokens. Necessary.
+    pub fn signing_key(mut self, keys: auth::Keys) -> Self {
+        self.keys = Some(keys);
+        self
+    }
+
+    /// The server rejects the tokens of `project` that were minted before `after`.
+    pub fn tokens_valid_after(mut self, project: ProjectId, after: std::time::SystemTime) -> Self {
+        let seconds = after
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |duration| duration.as_secs());
+        self.tokens_valid_after.insert(project, seconds);
+        self
+    }
+
     /// Opens one NATS connection for each project.
     pub async fn build(self) -> Result<Server, ServerError> {
+        let keys = self
+            .keys
+            .ok_or_else(|| ServerError::Config("a signing key is necessary".into()))?;
         if self.projects.is_empty() {
             return Err(ServerError::Config("provide at least one project".into()));
         }
-        let mut projects = HashMap::new();
+        let mut projects: HashMap<ProjectId, Project> = HashMap::new();
         for (id, connection, store) in self.projects {
             if projects.contains_key(&id) {
                 return Err(ServerError::Config(format!("duplicate project \"{id}\"")));
@@ -165,19 +178,26 @@ impl ServerBuilder {
                 .validate()
                 .map_err(|error| ServerError::Config(format!("project \"{id}\": {error}")))?;
             let client = connection.connect().await?;
-            let context = jetstream::new(client.clone());
-            let store = store.unwrap_or_else(|| Arc::new(NatsResultsStore::new(context.clone())));
+            let store = store
+                .unwrap_or_else(|| Arc::new(NatsResultsStore::new(jetstream::new(client.clone()))));
+            let tokens_valid_after = self.tokens_valid_after.get(&id).copied();
             projects.insert(
-                id,
-                Project {
-                    client,
-                    context,
-                    store,
-                },
+                id.clone(),
+                Project::new(id, client, store, tokens_valid_after),
             );
         }
+        if let Some(unknown) = self
+            .tokens_valid_after
+            .keys()
+            .find(|id| !projects.contains_key(*id))
+        {
+            return Err(ServerError::Config(format!(
+                "tokens_valid_after names the unknown project \"{unknown}\""
+            )));
+        }
         Ok(Server {
-            projects: Arc::new(projects),
+            projects: Projects::new(projects.into_values()),
+            keys: Arc::new(keys),
         })
     }
 }

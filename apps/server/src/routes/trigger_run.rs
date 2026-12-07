@@ -1,0 +1,29 @@
+use crate::{auth::Caller, http::error};
+use axum::{
+    Json,
+    extract::rejection::JsonRejection,
+    http::StatusCode,
+    response::{IntoResponse, Response},
+};
+use tresle_worker::{WorkerError, api::TriggerRequest};
+
+/// `POST /api/runs`: triggers a task or a workflow and returns its run ID.
+pub(crate) async fn handle(
+    caller: Caller,
+    body: Result<Json<TriggerRequest>, JsonRejection>,
+) -> Result<Response, Response> {
+    let project = caller.project()?;
+    let Json(request) = body.map_err(|rejection| {
+        error(
+            StatusCode::BAD_REQUEST,
+            &format!("invalid trigger: {rejection}"),
+        )
+    })?;
+    match project.trigger(request).await {
+        Ok(result) => Ok(Json(result).into_response()),
+        Err(failure @ WorkerError::Registration(_)) => {
+            Err(error(StatusCode::BAD_REQUEST, &failure.to_string()))
+        }
+        Err(failure) => Err(error(StatusCode::SERVICE_UNAVAILABLE, &failure.to_string())),
+    }
+}

@@ -1,13 +1,11 @@
-use crate::{
-    http::{ApiError, AppState},
-    runs::now_ms,
-    workers::{WorkerListResponse, list_workers},
+use crate::{auth::Caller, runs::now_ms};
+use axum::{
+    Json,
+    response::{IntoResponse, Response},
 };
-use axum::{Json, extract::State};
 
-/// `GET /api/workers`
-pub(crate) async fn handle(
-    State(state): State<AppState>,
-) -> Result<Json<WorkerListResponse>, ApiError> {
-    Ok(Json(list_workers(&state.projects, now_ms()).await?))
+/// `GET /api/workers`: the live workers.
+pub(crate) async fn handle(caller: Caller) -> Result<Response, Response> {
+    let project = caller.project()?;
+    Ok(Json(project.workers(now_ms()).await?).into_response())
 }

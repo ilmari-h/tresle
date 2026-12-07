@@ -266,28 +266,28 @@ async fn run_stress(composition: Composition) {
                 .unwrap(),
         );
     }
-    let wf = Tasks::new(&s.w, "client", &s.stats, composition).wf;
-    let runs: Vec<(RunId, Value)> = (0..RUNS)
+    let wf = Tasks::new(&s.w, "client", &s.stats, composition)
+        .wf
+        .idempotency(Duration::from_secs(600), |input: &Value| {
+            input["key"].as_str().unwrap_or_default().to_owned()
+        });
+    let inputs: Vec<Value> = (0..RUNS)
         .map(|i| {
-            let id = s.w.id(&format!("r{i}"));
-            let input = json!({ "a": i, "b": roll(&id) });
-            (RunId::try_from(id).unwrap(), input)
+            let key = s.w.id(&format!("r{i}"));
+            json!({ "a": i, "b": roll(&key), "key": key })
         })
         .collect();
 
-    // Every DUPLICATE_EVERY-th run is also sent by a second client.
-    let triggers = runs.iter().enumerate().flat_map(|(i, (run_id, input))| {
+    // Every DUPLICATE_EVERY-th run is also sent by a second client, with the same idempotency key.
+    let triggers = inputs.iter().enumerate().flat_map(|(i, input)| {
         let mut senders = vec![&clients[i % CLIENTS]];
         if i % DUPLICATE_EVERY == 0 {
             senders.push(&clients[(i + 1) % CLIENTS]);
         }
         let wf = &wf;
         senders.into_iter().map(move |client| async move {
-            let result = client
-                .trigger_with_run_id(wf, input.clone(), run_id.clone())
-                .await
-                .unwrap();
-            (result.run_id, result.enqueued)
+            let result = client.trigger(wf, input.clone()).await.unwrap();
+            (i, result.run_id, result.enqueued)
         })
     });
     // Stop two workers while runs are in flight, then add two late workers.
@@ -302,16 +302,23 @@ async fn run_stress(composition: Composition) {
     };
     let (results, ()) = tokio::join!(join_all(triggers), chaos);
 
-    let mut enqueued: HashMap<String, u32> = HashMap::new();
-    for (run_id, was_enqueued) in results {
-        *enqueued.entry(run_id).or_default() += was_enqueued as u32;
+    let mut by_input: HashMap<usize, (HashSet<String>, u32)> = HashMap::new();
+    for (i, run_id, was_enqueued) in results {
+        let entry = by_input.entry(i).or_default();
+        entry.0.insert(run_id);
+        entry.1 += was_enqueued as u32;
     }
-    for (run_id, _) in &runs {
+    let mut runs: Vec<(RunId, Value)> = Vec::with_capacity(RUNS);
+    for (i, input) in inputs.iter().enumerate() {
+        let (run_ids, enqueued) = &by_input[&i];
         assert_eq!(
-            enqueued[run_id.as_str()],
+            run_ids.len(),
             1,
-            "{run_id} was enqueued more than once"
+            "input {i} got more than one run ID: {run_ids:?}"
         );
+        assert_eq!(*enqueued, 1, "input {i} was enqueued more than once");
+        let run_id = run_ids.iter().next().unwrap().parse().unwrap();
+        runs.push((run_id, input.clone()));
     }
 
     let deadline = tokio::time::Instant::now() + SETTLE_TIMEOUT;

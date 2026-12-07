@@ -14,12 +14,9 @@ while (Date.now() < end) {
   round += 1;
   const id = String(round).padStart(3, "0");
   const started = [
-    ["reports", (await reports.trigger(reportPipeline, {}, { runId: `report-${id}` })).runId],
-    ["shop", (await shop.trigger(fulfilOrder, {}, { runId: `order-${id}` })).runId],
-    [
-      "billing",
-      (await billing.trigger(chargeCard, { cents: 1000 + round }, { runId: `charge-${id}` })).runId,
-    ],
+    ["reports", (await reports.trigger(reportPipeline, {})).runId],
+    ["shop", (await shop.trigger(fulfilOrder, { orderId: `order-${id}` })).runId],
+    ["billing", (await billing.trigger(chargeCard, { cents: 1000 + round })).runId],
   ];
   console.log(`round ${id}: ${started.map(([project, run]) => `${project}/${run}`).join("  ")}`);
   await sleep(20_000);

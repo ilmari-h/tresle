@@ -60,6 +60,7 @@ export const sendEmail = stage("send-email", [400, 800]);
 export const fulfilOrder = workflow({
   id: "fulfil-order",
   run: chain([fetchOrder, reserveStock, sendEmail]),
+  idempotency: { ttl: 30_000, key: (input) => input.orderId ?? "none" },
 });
 
 export const chargeCard = task({

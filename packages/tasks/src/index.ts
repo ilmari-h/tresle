@@ -6,6 +6,7 @@ export {
   type Composable,
   type ComposableInput,
   type ComposableOutput,
+  type Idempotency,
   type RetryPolicy,
   type TaskInput,
   type TaskOutput,
@@ -33,8 +34,11 @@ export {
   fromConnection,
   type Client,
   type ClientConfig,
+  type NatsClient,
+  type NatsClientConfig,
+  type ApiClientConfig,
   type Triggerable,
   type TriggerInput,
-  type TriggerOptions,
   type TriggerResult,
 } from "./client.ts";
+export type { ApiConnection } from "./api.ts";

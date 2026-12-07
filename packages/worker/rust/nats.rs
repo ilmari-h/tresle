@@ -2,8 +2,8 @@ use crate::{
     config::{AuthConfig, ConnectionConfig, StreamMode},
     error::WorkerError,
     protocol::{
-        self, ADVISORIES_STREAM, HISTORY_STREAM, PRESENCE_MAX_AGE, RESULTS_STREAM, TASKS_STREAM,
-        WORKERS_BUCKET, WORKFLOWS_STREAM,
+        self, ADVISORIES_STREAM, HISTORY_STREAM, IDEMPOTENCY_STREAM, PRESENCE_MAX_AGE,
+        RESULTS_STREAM, TASKS_STREAM, WORKERS_BUCKET, WORKFLOWS_STREAM,
     },
 };
 use async_nats::jetstream::{
@@ -85,6 +85,15 @@ pub(crate) async fn ensure_streams(
             ..Default::default()
         },
         StreamConfig {
+            name: IDEMPOTENCY_STREAM.into(),
+            subjects: vec!["tresle.idempotency.>".into()],
+            retention: RetentionPolicy::Limits,
+            storage: StorageType::File,
+            max_messages_per_subject: 1,
+            allow_message_ttl: true,
+            ..Default::default()
+        },
+        StreamConfig {
             name: ADVISORIES_STREAM.into(),
             subjects: vec![protocol::max_deliveries_advisory("*")],
             retention: RetentionPolicy::WorkQueue,
@@ -112,7 +121,10 @@ pub(crate) async fn ensure_streams(
             .subjects
             .iter()
             .any(|subject| !existing.subjects.contains(subject));
-        if existing.retention != config.retention || missing {
+        if existing.retention != config.retention
+            || missing
+            || (config.allow_message_ttl && !existing.allow_message_ttl)
+        {
             return Err(WorkerError::Config(format!(
                 "stream {} is not compatible with tresle",
                 config.name

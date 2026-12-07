@@ -227,7 +227,7 @@ async fn a_reused_run_id_does_not_continue_a_different_workflow() {
         other_next.registration(1),
     ])
     .await;
-    let (run, _) = w.trigger_as(&w.id("run"), &wf, 1).await;
+    let run = w.trigger(&wf, 1).await;
     assert_eq!(run.output::<i64>(0).await, 2);
 
     // A new message ID simulates a trigger after the duplicate window.

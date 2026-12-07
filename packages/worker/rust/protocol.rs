@@ -9,6 +9,8 @@ pub const TASKS_STREAM: &str = "TRESLE_TASKS";
 pub const HISTORY_STREAM: &str = "TRESLE_HISTORY";
 pub const WORKFLOWS_STREAM: &str = "TRESLE_WORKFLOWS";
 pub const ADVISORIES_STREAM: &str = "TRESLE_ADVISORIES";
+/// One message for each live idempotency key. The value is the run ID. Each message has a TTL.
+pub const IDEMPOTENCY_STREAM: &str = "TRESLE_IDEMPOTENCY";
 
 pub const HEADER_RUN_ID: &str = "Tresle-Run-Id";
 pub const HEADER_STEP: &str = "Tresle-Step";
@@ -56,6 +58,18 @@ pub struct PresenceTask {
 pub struct PresenceWorkflow {
     pub workflow_id: WorkflowId,
     pub version: WorkflowVersion,
+}
+
+/// `target` is the task ID or the workflow ID. The key goes in as the first 32 hex characters of its
+/// SHA-256, because a subject token cannot hold every character.
+pub fn idempotency_subject(project: &ProjectId, target: &str, key: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let hash: String = Sha256::digest(key.as_bytes())
+        .iter()
+        .take(16)
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    format!("tresle.idempotency.{project}.{target}.{hash}")
 }
 
 pub fn task_subject(project: &ProjectId, id: &TaskId, version: u32) -> String {
@@ -127,6 +141,7 @@ mod tests {
     #[serde(rename_all = "camelCase")]
     struct Fixture {
         project_id: String,
+        idempotency_key: String,
         task_id: String,
         task_version: u32,
         workflow_id: String,
@@ -177,6 +192,10 @@ mod tests {
         assert_eq!(
             event_subject(&project, &run_id, "run-1:2:1:task_started"),
             fixture.subjects["event"]
+        );
+        assert_eq!(
+            idempotency_subject(&project, task_id.as_str(), &fixture.idempotency_key),
+            fixture.subjects["idempotency"]
         );
         let version = crate::task::workflow_version(&fixture.workflow_steps);
         assert_eq!(version.as_str(), fixture.workflow_version);

@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use tresle_worker::{
     ExecutionId, Project, Registration, ResultKey, ResultsStore, RunId, RunningWorker, TaskError,
-    TaskOutcome, TaskResult, Worker,
+    TaskOutcome, TaskResult, Worker, protocol,
 };
 
 async fn start(
@@ -130,10 +130,14 @@ async fn an_existing_custom_store_result_wins_without_running_the_task() {
         )
         .await
         .unwrap();
-    let (run, enqueued) = w
-        .trigger_as(run_id.as_str(), &task, json!({ "source": "trigger" }))
-        .await;
-    assert!(enqueued);
+    w.publish(
+        protocol::task_subject(&w.project, task.id(), task.version()),
+        protocol::trigger_headers(&run_id, None),
+        &json!({ "input": { "source": "trigger" } }),
+        &protocol::step_message_id(&w.project, &run_id, 0),
+    )
+    .await;
+    let run = w.run(run_id.as_str());
 
     let running = start(&w, store, [task.clone().registration(1)]).await;
     assert_eq!(run.receipt(0).await["status"], "completed");

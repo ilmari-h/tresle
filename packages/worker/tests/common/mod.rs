@@ -238,17 +238,12 @@ impl World {
     }
 
     /// Returns the run and whether this trigger enqueued it.
-    pub async fn trigger_as<I: Serialize>(
+    pub async fn trigger_enqueued<I: Serialize>(
         &self,
-        run_id: &str,
         target: &impl Triggerable<I>,
         input: I,
     ) -> (Run, bool) {
-        let result = self
-            .client
-            .trigger_with_run_id(target, input, RunId::try_from(run_id).unwrap())
-            .await
-            .expect("trigger");
+        let result = self.client.trigger(target, input).await.expect("trigger");
         (self.run(&result.run_id), result.enqueued)
     }
 
