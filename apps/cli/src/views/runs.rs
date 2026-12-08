@@ -21,10 +21,7 @@ pub fn lines(runs: &[RunSummary]) -> Vec<Line<'static>> {
         style::dim(),
     ))];
     for run in runs {
-        let duration = match &run.finished_at {
-            Some(finished) => style::age_ms(&run.started_at) - style::age_ms(finished),
-            None => style::age_ms(&run.started_at),
-        };
+        let duration = run.duration_ms();
         let steps = format!("{}/{}", run.completed, run.total);
         lines.push(Line::from(vec![
             Span::raw("  "),
@@ -47,7 +44,7 @@ pub fn lines(runs: &[RunSummary]) -> Vec<Line<'static>> {
             Span::styled(
                 format!(
                     "  {:>8}  {} ago",
-                    style::duration(duration.max(0) as u64),
+                    style::duration(duration),
                     style::duration(style::age_ms(&run.started_at) as u64)
                 ),
                 style::dim(),

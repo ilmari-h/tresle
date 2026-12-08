@@ -1,12 +1,13 @@
 mod api;
 mod screen;
 mod style;
+mod tui;
 mod views;
+mod watch;
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use api::{Api, RunDetail, RunStatus, RunSummary};
 use clap::{Parser, Subcommand, ValueEnum};
-use screen::Screen;
 use std::{io::IsTerminal, process::ExitCode, time::Duration};
 
 /// Inspect the workers, tasks, and runs of a tresle server.
@@ -50,11 +51,15 @@ enum Command {
     #[command(subcommand)]
     Token(TokenCommand),
     /// One run, updated until it ends. Exits with 1 if the run fails.
+    /// With no run ID: all runs, newest first. Select a run to watch it.
     Watch {
-        run_id: String,
+        run_id: Option<String>,
         /// Milliseconds between two polls.
         #[arg(long, default_value_t = 1000)]
         interval: u64,
+        /// The most runs that the list without a run ID shows.
+        #[arg(long, default_value_t = 1000)]
+        limit: usize,
     },
 }
 
@@ -71,6 +76,7 @@ enum TokenCommand {
 
 #[derive(Clone, Copy, ValueEnum)]
 enum StatusFilter {
+    Queued,
     Running,
     Completed,
     Failed,
@@ -80,7 +86,8 @@ impl StatusFilter {
     fn matches(self, status: RunStatus) -> bool {
         matches!(
             (self, status),
-            (Self::Running, RunStatus::Running)
+            (Self::Queued, RunStatus::Queued)
+                | (Self::Running, RunStatus::Running)
                 | (Self::Completed, RunStatus::Completed)
                 | (Self::Failed, RunStatus::Failed)
         )
@@ -148,59 +155,33 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             style::print(&views::run::lines(&run, None));
             Ok(exit_code(&run))
         }
-        Command::Watch { run_id, interval } => {
-            // TODO: get run updates pushed (webhooks) instead of polling the run status.
+        Command::Watch {
+            run_id,
+            interval,
+            limit,
+        } => {
             let interval = Duration::from_millis(interval.max(100));
-            let load = {
-                let api = api.clone();
-                let run_id = run_id.clone();
-                move || {
-                    let api = api.clone();
-                    let run_id = run_id.clone();
-                    async move { api.run(&run_id).await }
-                }
-            };
-            // A wrong run ID fails here, before the screen opens.
-            let first = load().await?;
-            let run = if first.summary.status != RunStatus::Running {
-                Some(first)
-            } else if std::io::stdout().is_terminal() && !cli.json {
-                let screen = Screen {
-                    title: format!("run {run_id}"),
-                    interval,
-                    done: |run: &RunDetail| run.summary.status != RunStatus::Running,
-                };
-                screen
-                    .run(load, |run, frame| views::run::lines(run, Some(frame)))
-                    .await?
-            } else {
-                loop {
-                    let run = load().await?;
-                    if run.summary.status != RunStatus::Running {
-                        break Some(run);
-                    }
-                    tokio::time::sleep(interval).await;
-                }
-            };
-            let Some(run) = run else {
-                return Ok(ExitCode::SUCCESS);
-            };
-            if cli.json {
-                return print_json(&api, &api::run_path(&run_id)).await;
+            if let Some(run_id) = run_id {
+                return watch::watch(&api, &run_id, interval, cli.json).await;
             }
-            style::print(&views::run::lines(&run, None));
-            Ok(exit_code(&run))
+            if cli.json || !std::io::stdout().is_terminal() {
+                bail!(
+                    "`tresle watch` needs a run ID without a terminal or with --json. Use `tresle runs` to list the runs."
+                );
+            }
+            watch::browse(&api, interval, limit)?;
+            Ok(ExitCode::SUCCESS)
         }
     }
 }
 
-async fn print_json(api: &Api, path: &str) -> Result<ExitCode> {
+pub(crate) async fn print_json(api: &Api, path: &str) -> Result<ExitCode> {
     let value = api.raw(path).await?;
     println!("{}", serde_json::to_string_pretty(&value)?);
     Ok(ExitCode::SUCCESS)
 }
 
-fn exit_code(run: &RunDetail) -> ExitCode {
+pub(crate) fn exit_code(run: &RunDetail) -> ExitCode {
     if run.summary.status == RunStatus::Failed {
         ExitCode::FAILURE
     } else {

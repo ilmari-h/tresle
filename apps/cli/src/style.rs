@@ -50,6 +50,7 @@ pub fn spin(frame: u64) -> Span<'static> {
 /// `frame` animates the running icon. `None` gives a still icon.
 pub fn run_icon(status: RunStatus, frame: Option<u64>) -> Span<'static> {
     match status {
+        RunStatus::Queued => Span::styled("◷", warn()),
         RunStatus::Running => running(frame),
         RunStatus::Completed => Span::styled("✓", good()),
         RunStatus::Failed => Span::styled("✗", bad()),
@@ -75,6 +76,7 @@ fn running(frame: Option<u64>) -> Span<'static> {
 
 pub fn run_status(status: RunStatus) -> Span<'static> {
     match status {
+        RunStatus::Queued => Span::styled("queued", warn()),
         RunStatus::Running => Span::styled("running", label()),
         RunStatus::Completed => Span::styled("completed", good()),
         RunStatus::Failed => Span::styled("failed", bad()),

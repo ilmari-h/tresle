@@ -3,7 +3,7 @@ use crate::{
     ServerError,
     runs::{self, RunDetail, RunListResponse, RunMessage, RunSummary},
 };
-use std::{sync::Arc, time::Duration};
+use std::{collections::HashSet, sync::Arc, time::Duration};
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 use tracing::warn;
@@ -54,6 +54,14 @@ impl Project {
 
     async fn load_runs(&self) -> Result<Vec<RunSummary>, ServerError> {
         let mut runs = runs::run_list(self.read_history(">").await?);
+        let known: HashSet<String> = runs.iter().map(|run| run.run_id.clone()).collect();
+        runs.extend(
+            self.queued_runs()
+                .await?
+                .into_iter()
+                .map(|queued| queued.summary)
+                .filter(|run| !known.contains(&run.run_id)),
+        );
         runs.sort_by(|a, b| b.started_at.cmp(&a.started_at));
         Ok(runs)
     }
@@ -96,7 +104,21 @@ impl Project {
             resolved.push(RunMessage::Result(result));
         }
         if resolved.is_empty() {
-            return Ok(None);
+            let queued = self
+                .queued_runs()
+                .await?
+                .into_iter()
+                .find(|queued| queued.summary.run_id == run_id.as_str());
+            return Ok(queued.map(|queued| {
+                let run = RunDetail {
+                    summary: queued.summary,
+                    input: queued.input,
+                    tasks: Vec::new(),
+                    workflows: Vec::new(),
+                    duration_ms: None,
+                };
+                runs::add_duration(run, now_ms)
+            }));
         }
         let run = runs::build_run_detail(self.id.as_str(), run_id.as_str(), &resolved);
         Ok(Some(runs::add_duration(run, now_ms)))

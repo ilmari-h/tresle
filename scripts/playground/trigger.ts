@@ -1,5 +1,12 @@
 import { createClient } from "@tresle/tasks";
-import { chargeCard, fulfilOrder, reportPipeline } from "./tasks.ts";
+import {
+  chargeCard,
+  flakyUpload,
+  fulfilOrder,
+  nightlyExport,
+  reportPipeline,
+  sendEmail,
+} from "./tasks.ts";
 
 const servers = process.env.NATS_URL ?? "nats://localhost:4222";
 const minutes = Number(process.env.PLAYGROUND_MINUTES ?? 6);
@@ -17,7 +24,13 @@ while (Date.now() < end) {
     ["reports", (await reports.trigger(reportPipeline, {})).runId],
     ["shop", (await shop.trigger(fulfilOrder, { orderId: `order-${id}` })).runId],
     ["billing", (await billing.trigger(chargeCard, { cents: 1000 + round })).runId],
+    // Single tasks, with no workflow.
+    ["reports", (await reports.trigger(flakyUpload, { stages: [] })).runId],
+    ["shop", (await shop.trigger(sendEmail, { to: `customer-${id}` })).runId],
   ];
+  if (round % 3 === 1) {
+    started.push(["reports", (await reports.trigger(nightlyExport, {})).runId]);
+  }
   console.log(`round ${id}: ${started.map(([project, run]) => `${project}/${run}`).join("  ")}`);
   await sleep(20_000);
 }

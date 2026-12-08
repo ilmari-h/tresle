@@ -176,9 +176,17 @@ struct RunList {
 #[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum RunStatus {
+    /// No worker started the first task yet.
+    Queued,
     Running,
     Completed,
     Failed,
+}
+
+impl RunStatus {
+    pub fn is_finished(self) -> bool {
+        matches!(self, Self::Completed | Self::Failed)
+    }
 }
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
@@ -202,6 +210,19 @@ pub struct RunSummary {
     pub finished_at: Option<String>,
     pub completed: usize,
     pub total: usize,
+}
+
+impl RunSummary {
+    /// From the start of the run to its end, or to now for a run that did not end.
+    pub fn duration_ms(&self) -> u64 {
+        let ms = match &self.finished_at {
+            Some(finished) => {
+                crate::style::age_ms(&self.started_at) - crate::style::age_ms(finished)
+            }
+            None => crate::style::age_ms(&self.started_at),
+        };
+        ms.max(0) as u64
+    }
 }
 
 #[derive(Clone, Deserialize)]

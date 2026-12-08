@@ -288,3 +288,22 @@ async fn a_client_triggers_and_reads_a_run_through_the_api() {
     worker.stop().await.unwrap();
     f.stop().await;
 }
+
+#[tokio::test]
+async fn a_run_with_no_worker_is_queued() {
+    let f = Fixture::start(None).await;
+    let body = json!({ "task": { "id": Echo::ID, "version": Echo::VERSION }, "input": 3 });
+    let (status, triggered) = f
+        .call("POST", "/api/runs", Some(&f.token), Some(body))
+        .await;
+    assert_eq!(status, 200, "{triggered}");
+    let run_id = triggered["runId"].as_str().unwrap();
+
+    let run = f.get(&format!("/api/runs/{run_id}")).await;
+    assert_eq!(
+        (run["status"].as_str(), run["workflowId"].as_str(), &run["input"]),
+        (Some("queued"), Some(Echo::ID), &json!(3)),
+        "{run}"
+    );
+    f.stop().await;
+}

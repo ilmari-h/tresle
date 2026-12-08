@@ -9,6 +9,8 @@ use crate::state::project::history::HistoryMessage;
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RunStatus {
+    /// No worker started the first task yet.
+    Queued,
     Running,
     Completed,
     Failed,

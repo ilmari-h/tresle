@@ -1,5 +1,6 @@
 pub(crate) mod history;
 mod presence;
+mod queue;
 mod runs;
 mod step;
 pub(crate) mod tasks;

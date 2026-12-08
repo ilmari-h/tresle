@@ -42,11 +42,18 @@ bun "$dir/worker.ts" reports,shop,billing >"$logs/worker-a.log" 2>&1 &
 bun "$dir/worker.ts" reports,shop >"$logs/worker-b.log" 2>&1 &
 sleep 3
 
+bun "$dir/trigger.ts" >"$logs/trigger.log" 2>&1 &
+
+echo
 echo "logs: $logs"
-echo "project tokens for the CLI:"
+echo
+echo "To see the task runs of a project, run one of these in a second terminal:"
 for project in reports shop billing; do
-  echo "  export TRESLE_TOKEN=$(./target/debug/tresle --token "$admin" token create "$project" --ttl 1d 2>/dev/null)  # $project"
+  token=$(./target/debug/tresle --token "$admin" token create "$project" --ttl 1d)
+  echo
+  echo "  # $project"
+  echo "  TRESLE_SERVER=http://localhost:3000 TRESLE_TOKEN=$token ./target/debug/tresle watch"
 done
-bun "$dir/trigger.ts"
-echo "the server and the workers still run. Press Ctrl-C to stop."
+echo
+echo "Press Ctrl-C to stop everything."
 wait

@@ -17,7 +17,7 @@ const stage = (id: string, ms: [number, number]) =>
 
 /** Fails the first 2 attempts of each run. */
 const attempts = new Map<string, number>();
-const flakyUpload = task({
+export const flakyUpload = task({
   id: "flaky-upload",
   version: 1,
   input: z.any(),
@@ -74,6 +74,9 @@ export const chargeCard = task({
     return { charged: cents };
   },
 });
+
+/** No worker registers this task, so its runs stay queued. */
+export const nightlyExport = stage("nightly-export", [500, 1000]);
 
 export const reportTasks = [...ingest, ...transform, flakyUpload, publish];
 export const shopTasks = [fetchOrder, reserveStock, sendEmail];

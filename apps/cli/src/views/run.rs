@@ -65,7 +65,13 @@ pub fn lines(run: &RunDetail, frame: Option<u64>) -> Vec<Line<'static>> {
     }
     lines.extend(tree(items));
 
-    if summary.status != RunStatus::Running {
+    if summary.status == RunStatus::Queued {
+        lines.push(Line::from(Span::styled(
+            "   No worker took the run yet.",
+            style::dim(),
+        )));
+    }
+    if summary.status.is_finished() {
         lines.push(Line::default());
         lines.extend(result(run));
     }
