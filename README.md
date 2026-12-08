@@ -30,6 +30,7 @@ It is built on top of NATS JetStream.
 
 You can write task definitions in Rust or TypeScript.
 Tasks can also be invoked in a language agnostic way, the only thing you need is a NATS connection.
+A TypeScript client can trigger a Rust task, and vice versa.
 
 ### TypeScript
 
@@ -98,12 +99,7 @@ await client.trigger(fulfillOrder, { orderId: "order-1042" });
 
 ### Rust
 
-Two crates:
-
-| Crate | Use it in | Contents |
-|---|---|---|
-| `tresle-tasks` | the crate that defines the tasks | `Task`, `Workflow`, `TaskContext`, `TaskError`, `RetryPolicy`. No NATS. |
-| `tresle-worker` | the worker and the client | `Worker`, `Project`, `Client`. It also exports all of `tresle-tasks`. |
+Use `tresle-tasks` to define tasks and workflows. Use `tresle-worker` to run a worker and to trigger tasks and workflows.
 
 A task is a type that implements `Task`. The type is the handle: a worker registers it, a workflow composes it, and a client triggers it. A bad `ID` or a `VERSION` of 0 stops the build.
 
@@ -158,8 +154,6 @@ let client = Client::connect("shop".parse()?, connection).await?;
 client.trigger(&fulfil_order()?, Order { order_id: "order-1042".into() }).await?;
 client.trigger(&SendEmail, receipt).await?;
 ```
-
-To trigger a task that has no Rust type, for example a TypeScript task, use `TaskRef::<Input, Output>::new("send-email", 1)?`.
 
 See the complete runnable Rust example: [the tasks crate](./examples/rust/tasks/src/lib.rs) and [the worker](./examples/rust/worker/src/main.rs).
 
