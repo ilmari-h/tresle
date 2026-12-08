@@ -148,8 +148,10 @@ impl Event {
 
 /// A terminal receipt in `TRESLE_HISTORY`. It has no input and no output.
 #[derive(Debug, Deserialize)]
-struct Receipt {
-    status: TaskStatus,
+pub(crate) struct Receipt {
+    pub status: TaskStatus,
+    #[serde(default)]
+    attempt: u32,
     node: Option<RunTaskNode>,
     at: String,
 }
@@ -157,6 +159,8 @@ struct Receipt {
 pub(crate) enum RunMessage {
     Event(Event),
     Result(TaskResult),
+    /// A task result with no input, output, and error.
+    Receipt(Receipt),
 }
 
 impl RunMessage {
@@ -164,6 +168,7 @@ impl RunMessage {
         match self {
             Self::Event(event) => event.at(),
             Self::Result(result) => &result.at,
+            Self::Receipt(receipt) => &receipt.at,
         }
     }
 }
@@ -173,6 +178,10 @@ pub(crate) fn is_event(value: &Value) -> bool {
 }
 
 pub(crate) fn parse_event(value: Value) -> Option<Event> {
+    serde_json::from_value(value).ok()
+}
+
+pub(crate) fn parse_receipt(value: Value) -> Option<Receipt> {
     serde_json::from_value(value).ok()
 }
 
@@ -192,6 +201,7 @@ pub(crate) fn run_list(messages: Vec<HistoryMessage>) -> Vec<RunSummary> {
                 status,
                 node: Some(node),
                 at,
+                ..
             }) = serde_json::from_value(message.value)
             {
                 if is_standalone(&node) {
@@ -331,7 +341,7 @@ pub(crate) fn build_run_detail(
     let tasks = tasks_of(messages);
     let events = messages.iter().filter_map(|message| match message {
         RunMessage::Event(event) => Some(event),
-        RunMessage::Result(_) => None,
+        RunMessage::Result(_) | RunMessage::Receipt(_) => None,
     });
     let mut started = None;
     let mut ended = None;
@@ -421,6 +431,24 @@ fn tasks_of(messages: &[RunMessage]) -> Vec<TaskView> {
                     tasks.insert(node.node_id.clone(), after_result(result, node, previous));
                 }
             }
+            RunMessage::Receipt(Receipt {
+                status,
+                attempt,
+                node: Some(node),
+                at,
+            }) => {
+                let previous = tasks.remove(&node.node_id);
+                let view = TaskView {
+                    status: *status,
+                    attempt: *attempt,
+                    started_at: previous.as_ref().and_then(|task| task.started_at.clone()),
+                    finished_at: Some(at.clone()),
+                    input: previous.and_then(|task| task.input),
+                    ..view_of(node)
+                };
+                tasks.insert(node.node_id.clone(), view);
+            }
+            RunMessage::Receipt(_) => {}
             RunMessage::Event(Event::TaskStarted {
                 node,
                 attempt,
@@ -827,6 +855,38 @@ mod tests {
         assert_eq!(
             page_of(&runs, 2, Some("bad cursor")).runs[0].run_id,
             "run-2"
+        );
+    }
+
+    #[test]
+    fn a_receipt_gives_a_completed_task_with_its_input_and_no_output() {
+        let messages = [
+            RunMessage::Event(
+                parse_event(json!({
+                    "type": "task_started", "node": node(), "attempt": 1,
+                    "at": "2026-01-01T00:00:00.000Z", "input": 5
+                }))
+                .unwrap(),
+            ),
+            RunMessage::Receipt(
+                parse_receipt(json!({
+                    "status": "completed", "node": node(), "attempt": 2,
+                    "at": "2026-01-01T00:00:01.000Z"
+                }))
+                .unwrap(),
+            ),
+        ];
+        let run = build_run_detail("test", "run-1", &messages);
+        assert_eq!(run.summary.status, RunStatus::Completed);
+        let task = &run.tasks[0];
+        assert_eq!(
+            (task.status, task.attempt, &task.input, &task.output),
+            (TaskStatus::Completed, 2, &Some(json!(5)), &None)
+        );
+        assert_eq!(task.started_at.as_deref(), Some("2026-01-01T00:00:00.000Z"));
+        assert_eq!(
+            task.finished_at.as_deref(),
+            Some("2026-01-01T00:00:01.000Z")
         );
     }
 }

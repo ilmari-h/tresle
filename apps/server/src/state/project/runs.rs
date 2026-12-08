@@ -1,7 +1,7 @@
 use super::Project;
 use crate::{
     ServerError,
-    runs::{self, RunDetail, RunListResponse, RunMessage, RunSummary},
+    runs::{self, RunDetail, RunListResponse, RunMessage, RunSummary, TaskStatus},
 };
 use std::{collections::HashSet, sync::Arc, time::Duration};
 use tokio::sync::RwLock;
@@ -67,11 +67,13 @@ impl Project {
     }
 
     /// The run, with durations at `now_ms`. `None` if the ID is not valid or the run has no
-    /// message.
+    /// message. With `outputs` false, the completed tasks have no output and the read uses only
+    /// `TRESLE_HISTORY`. A failed task always has its error.
     pub(crate) async fn run(
         &self,
         run_id: &str,
         now_ms: i64,
+        outputs: bool,
     ) -> Result<Option<RunDetail>, ServerError> {
         // The ID goes into a subject filter, so "." "*" and ">" must not get through.
         let Ok(run_id) = RunId::try_from(run_id) else {
@@ -85,6 +87,13 @@ impl Project {
                 if let Some(event) = runs::parse_event(message.value) {
                     resolved.push(RunMessage::Event(event));
                 }
+                continue;
+            }
+            if !outputs
+                && let Some(receipt) = runs::parse_receipt(message.value.clone())
+                && receipt.status == TaskStatus::Completed
+            {
+                resolved.push(RunMessage::Receipt(receipt));
                 continue;
             }
             let execution_id = message

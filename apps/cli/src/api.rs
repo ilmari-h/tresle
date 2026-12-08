@@ -1,4 +1,4 @@
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
@@ -46,7 +46,11 @@ impl Api {
         if !status.is_success() {
             let body: Value = response.json().await.unwrap_or(Value::Null);
             let message = body["error"].as_str().unwrap_or("no error message");
-            bail!("{url}: {status}: {message}");
+            return Err(StatusError {
+                status,
+                text: format!("{url}: {status}: {message}"),
+            }
+            .into());
         }
         response
             .json()
@@ -82,6 +86,28 @@ impl Api {
         self.get(&run_path(run_id)).await
     }
 
+    /// The run with no outputs of completed tasks. `step` gives each output.
+    pub async fn run_without_outputs(&self, run_id: &str) -> Result<RunDetail> {
+        self.get(&format!("{}?outputs=false", run_path(run_id)))
+            .await
+    }
+
+    /// The stored result of one step. `None` until the step finishes.
+    pub async fn step(&self, run_id: &str, step: &str) -> Result<Option<StepResult>> {
+        let path = format!("{}/steps/{step}", run_path(run_id));
+        match self.get(&path).await {
+            Ok(result) => Ok(Some(result)),
+            Err(error)
+                if error
+                    .downcast_ref::<StatusError>()
+                    .is_some_and(|error| error.status == reqwest::StatusCode::NOT_FOUND) =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     /// Needs an admin token.
     pub async fn mint_token(&self, project: &str, ttl: &str) -> Result<MintedToken> {
         let body = serde_json::json!({ "project": project, "ttl": ttl });
@@ -94,6 +120,21 @@ impl Api {
         .await
     }
 }
+
+/// A response with a status that is not a success.
+#[derive(Debug)]
+pub struct StatusError {
+    pub status: reqwest::StatusCode,
+    text: String,
+}
+
+impl std::fmt::Display for StatusError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.text)
+    }
+}
+
+impl std::error::Error for StatusError {}
 
 pub fn workers_path() -> String {
     "/api/workers".into()
@@ -230,6 +271,8 @@ impl RunSummary {
 pub struct RunDetail {
     #[serde(flatten)]
     pub summary: RunSummary,
+    /// The input of the workflow. `None` for a single task: see the input of its task.
+    pub input: Option<Value>,
     pub tasks: Vec<TaskView>,
     pub duration_ms: Option<u64>,
 }
@@ -237,15 +280,27 @@ pub struct RunDetail {
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskView {
+    pub node_id: String,
     pub task_id: String,
     /// Workflow IDs from the root workflow to the workflow that holds this task.
     #[serde(default)]
     pub workflow_path: Vec<String>,
     pub status: TaskStatus,
     pub attempt: u32,
+    /// RFC 3339.
+    pub started_at: Option<String>,
+    /// RFC 3339.
+    pub finished_at: Option<String>,
+    pub input: Option<Value>,
     pub output: Option<Value>,
     pub error: Option<TaskError>,
     pub duration_ms: Option<u64>,
+}
+
+/// The stored result of a step that finished.
+#[derive(Clone, Deserialize)]
+pub struct StepResult {
+    pub output: Option<Value>,
 }
 
 #[derive(Clone, Deserialize)]

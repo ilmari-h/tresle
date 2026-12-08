@@ -1,9 +1,8 @@
 use super::run::{self, Leave};
 use crate::{
     api::{Api, RunStatus, RunSummary},
-    screen::Closed,
     style::{self, FRAME_MS},
-    tui::{self, Poller, Terminal},
+    tui::{self, Closed, Poller, Terminal},
 };
 use anyhow::Result;
 use ratatui::{
@@ -111,7 +110,7 @@ fn text_of(run: &RunSummary) -> String {
 /// run screen of the selected run.
 pub fn browse(api: &Api, interval: Duration, limit: usize) -> Result<()> {
     let mut terminal = Terminal::open();
-    let poller = Poller::start(interval, {
+    let poller = Poller::start(interval, |_| false, {
         let api = api.clone();
         move || {
             let api = api.clone();

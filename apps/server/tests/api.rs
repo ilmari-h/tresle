@@ -275,6 +275,19 @@ async fn a_client_triggers_and_reads_a_run_through_the_api() {
         (record["status"].as_str(), &record["output"]),
         (Some("completed"), &json!(7))
     );
+    let full = f.get(&format!("/api/runs/{run_id}")).await;
+    assert_eq!(full["tasks"][0]["output"], json!(7), "{full}");
+    let light = f.get(&format!("/api/runs/{run_id}?outputs=false")).await;
+    assert_eq!(
+        (
+            &light["status"],
+            &light["tasks"][0]["input"],
+            light["tasks"][0].get("output")
+        ),
+        (&json!("completed"), &json!(7), None),
+        "{light}"
+    );
+
     let (status, _) = f
         .call(
             "GET",
@@ -301,7 +314,11 @@ async fn a_run_with_no_worker_is_queued() {
 
     let run = f.get(&format!("/api/runs/{run_id}")).await;
     assert_eq!(
-        (run["status"].as_str(), run["workflowId"].as_str(), &run["input"]),
+        (
+            run["status"].as_str(),
+            run["workflowId"].as_str(),
+            &run["input"]
+        ),
         (Some("queued"), Some(Echo::ID), &json!(3)),
         "{run}"
     );

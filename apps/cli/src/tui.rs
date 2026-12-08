@@ -71,8 +71,9 @@ pub struct Poller<T> {
 }
 
 impl<T: Clone + Send + Sync + 'static> Poller<T> {
-    /// `interval` is the time between the end of one load and the start of the next.
-    pub fn start<F, Fut>(interval: Duration, load: F) -> Self
+    /// `interval` is the time between the end of one load and the start of the next. The loads
+    /// stop after the first data for which `until` is true.
+    pub fn start<F, Fut>(interval: Duration, until: fn(&T) -> bool, load: F) -> Self
     where
         F: Fn() -> Fut + Send + 'static,
         Fut: Future<Output = Result<T>> + Send,
@@ -80,8 +81,12 @@ impl<T: Clone + Send + Sync + 'static> Poller<T> {
         let (sender, receiver) = watch::channel(Loaded::<T>::Waiting);
         let task = tokio::spawn(async move {
             loop {
+                let mut last = false;
                 let loaded = match load().await {
-                    Ok(data) => Loaded::Data(data, style::now_ms()),
+                    Ok(data) => {
+                        last = until(&data);
+                        Loaded::Data(data, style::now_ms())
+                    }
                     Err(error) => {
                         let previous = match &*sender.borrow() {
                             Loaded::Data(data, at) => Some((data.clone(), *at)),
@@ -91,7 +96,7 @@ impl<T: Clone + Send + Sync + 'static> Poller<T> {
                         Loaded::Failed(format!("{error:#}"), previous)
                     }
                 };
-                if sender.send(loaded).is_err() {
+                if sender.send(loaded).is_err() || last {
                     return;
                 }
                 tokio::time::sleep(interval).await;
@@ -110,6 +115,16 @@ impl<T> Drop for Poller<T> {
     fn drop(&mut self) {
         self.task.abort();
     }
+}
+
+/// Why a screen closed, with the newest data.
+pub enum Closed<T> {
+    /// The data became final.
+    Done(T),
+    /// The user pressed `q`, Esc, or `h`.
+    Left(Option<T>),
+    /// The user pressed Ctrl-C.
+    Interrupted(Option<T>),
 }
 
 /// Ctrl-C. The terminal is in raw mode, so Ctrl-C comes as a key and not as a signal.

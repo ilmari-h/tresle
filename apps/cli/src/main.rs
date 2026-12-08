@@ -1,5 +1,4 @@
 mod api;
-mod screen;
 mod style;
 mod tui;
 mod views;

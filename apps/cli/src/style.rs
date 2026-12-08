@@ -83,6 +83,27 @@ pub fn run_status(status: RunStatus) -> Span<'static> {
     }
 }
 
+pub fn task_status(status: TaskStatus) -> Span<'static> {
+    match status {
+        TaskStatus::Running => Span::styled("running", label()),
+        TaskStatus::Retrying => Span::styled("retrying", warn()),
+        TaskStatus::Completed => Span::styled("completed", good()),
+        TaskStatus::Failed => Span::styled("failed", bad()),
+    }
+}
+
+/// `at` (RFC 3339) in the local time zone, for example `2026-12-08 20:41:03.120`. `at` itself if
+/// it is not a valid time.
+pub fn local_time(at: &str) -> String {
+    chrono::DateTime::parse_from_rfc3339(at)
+        .map(|time| {
+            time.with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M:%S%.3f")
+                .to_string()
+        })
+        .unwrap_or_else(|_| at.to_owned())
+}
+
 /// `320ms`, `4.2s`, `3m 12s`, or `2h 5m`.
 pub fn duration(ms: u64) -> String {
     match ms {
