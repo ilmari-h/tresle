@@ -1,3 +1,12 @@
+//! The parts of the interactive screens. A screen implements [`Tui`]: it gives its data, its
+//! rows, and its pane, and [`Tui::show`] does the rest.
+
+mod pane;
+mod screen;
+
+pub use pane::{Copy, Entry, Pane};
+pub use screen::{Flow, Handled, ListRow, Loading, Tui};
+
 use crate::style;
 use anyhow::Result;
 use ratatui::{

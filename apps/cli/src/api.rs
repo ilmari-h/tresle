@@ -58,12 +58,16 @@ impl Api {
             .with_context(|| format!("{url}: invalid response"))
     }
 
-    pub async fn workers(&self) -> Result<Vec<Worker>> {
-        Ok(self.get::<WorkerList>(&workers_path()).await?.workers)
-    }
-
-    pub async fn tasks(&self) -> Result<Vec<TaskQueue>> {
-        Ok(self.get::<TaskList>(&tasks_path()).await?.tasks)
+    /// The raw response of `GET path`, and its array `field` as typed items.
+    pub async fn raw_list<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        field: &str,
+    ) -> Result<(Value, Vec<T>)> {
+        let value = self.raw(path).await?;
+        let items = serde_json::from_value(value[field].clone())
+            .with_context(|| format!("{path}: invalid response"))?;
+        Ok((value, items))
     }
 
     /// All pages of the run list, newest first, up to `limit` runs.
@@ -159,11 +163,6 @@ pub struct MintedToken {
     pub expires_at: String,
 }
 
-#[derive(Deserialize)]
-struct WorkerList {
-    workers: Vec<Worker>,
-}
-
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Worker {
@@ -190,11 +189,6 @@ pub struct WorkerTask {
 pub struct WorkerWorkflow {
     pub workflow_id: String,
     pub version: String,
-}
-
-#[derive(Deserialize)]
-struct TaskList {
-    tasks: Vec<TaskQueue>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -227,6 +221,15 @@ pub enum RunStatus {
 impl RunStatus {
     pub fn is_finished(self) -> bool {
         matches!(self, Self::Completed | Self::Failed)
+    }
+
+    /// 1 for a failed run.
+    pub fn exit_code(self) -> std::process::ExitCode {
+        if self == Self::Failed {
+            std::process::ExitCode::FAILURE
+        } else {
+            std::process::ExitCode::SUCCESS
+        }
     }
 }
 

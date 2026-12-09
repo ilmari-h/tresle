@@ -136,6 +136,89 @@ pub fn branch(open: &[bool], last: bool) -> Span<'static> {
     Span::styled(prefix, dim())
 }
 
+/// Adds tree branches to items in display order. Each item has its depth, starting at 0, and a
+/// key that comes back with its line.
+pub fn tree<K>(items: Vec<(usize, K, Vec<Span<'static>>)>) -> Vec<(K, Line<'static>)> {
+    let depths: Vec<usize> = items.iter().map(|(depth, ..)| *depth).collect();
+    // True if a later item has `depth` before any item that is less deep.
+    let more_at = |from: usize, depth: usize| {
+        depths[from + 1..]
+            .iter()
+            .take_while(|d| **d >= depth)
+            .any(|d| *d == depth)
+    };
+    items
+        .into_iter()
+        .enumerate()
+        .map(|(index, (depth, key, spans))| {
+            let open: Vec<bool> = (0..depth).map(|d| more_at(index, d)).collect();
+            let mut line = vec![branch(&open, !more_at(index, depth))];
+            line.extend(spans);
+            (key, Line::from(line))
+        })
+        .collect()
+}
+
+/// A column of [`table`].
+pub struct Column {
+    pub name: &'static str,
+    /// Align the cells to the right.
+    pub right: bool,
+}
+
+impl Column {
+    pub const fn left(name: &'static str) -> Self {
+        Self { name, right: false }
+    }
+
+    pub const fn right(name: &'static str) -> Self {
+        Self { name, right: true }
+    }
+}
+
+/// Aligns `rows` in `columns`, with two spaces between two columns. The first line is the
+/// header. Each line starts with one space.
+pub fn table(columns: &[Column], rows: Vec<Vec<Line<'static>>>) -> Vec<Line<'static>> {
+    let widths: Vec<usize> = columns
+        .iter()
+        .enumerate()
+        .map(|(index, column)| {
+            rows.iter()
+                .map(|row| row.get(index).map_or(0, Line::width))
+                .chain([column.name.len()])
+                .max()
+                .unwrap_or(0)
+        })
+        .collect();
+    let line = |cells: Vec<Line<'static>>| {
+        let mut spans = vec![Span::raw(" ")];
+        for (index, (cell, column)) in cells.into_iter().zip(columns).enumerate() {
+            if index > 0 {
+                spans.push(Span::raw("  "));
+            }
+            let padding = Span::raw(" ".repeat(widths[index].saturating_sub(cell.width())));
+            if column.right {
+                spans.push(padding);
+                spans.extend(cell.spans);
+            } else {
+                spans.extend(cell.spans);
+                // The last column needs no padding.
+                if index + 1 < columns.len() {
+                    spans.push(padding);
+                }
+            }
+        }
+        Line::from(spans)
+    };
+    let header = columns
+        .iter()
+        .map(|column| Line::from(Span::styled(column.name, dim())))
+        .collect();
+    std::iter::once(line(header))
+        .chain(rows.into_iter().map(line))
+        .collect()
+}
+
 /// Writes `lines` to stdout. Adds colors only when stdout is a terminal and `NO_COLOR` is not set.
 pub fn print(lines: &[Line<'_>]) {
     let color = std::io::stdout().is_terminal()
