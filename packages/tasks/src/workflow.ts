@@ -1,5 +1,6 @@
 import type {
   AnySchema,
+  Idempotency,
   AnyTask,
   Chain,
   Composable,
@@ -9,7 +10,7 @@ import type {
   WorkflowTask,
 } from "./task.ts";
 import type { StandardSchemaV1 } from "@standard-schema/spec";
-import { assertValidId, makeChain, tasksOf } from "./task.ts";
+import { assertValidId, checkIdempotency, makeChain, tasksOf } from "./task.ts";
 import { workflowVersion } from "./internal.ts";
 
 export interface Workflow<
@@ -24,6 +25,7 @@ export interface Workflow<
   readonly input: S;
   readonly steps: readonly AnyTask[];
   readonly tasks: readonly WorkflowTask[];
+  readonly idempotency: Idempotency<StandardSchemaV1.InferInput<S>> | undefined;
   /** Type-only marker for the final output. */
   readonly "~output"?: Out;
   then<N extends Composable>(next: N & CompositionCheck<Out, N>): Chain<S, ComposableOutput<N>>;
@@ -37,6 +39,8 @@ export type WorkflowOutput<T extends AnyWorkflow> =
 export function workflow<const Id extends string, S extends AnySchema, Out>(def: {
   id: Id;
   run: Chain<S, Out> | Task<string, S, Out> | Workflow<string, S, Out>;
+  /** A trigger of this workflow with the same key inside `ttl` returns the run ID of the first trigger. */
+  idempotency?: Idempotency<StandardSchemaV1.InferInput<NoInfer<S>>>;
 }): Workflow<Id, S, Awaited<Out>> {
   assertValidId("workflow id", def.id);
   const source = def.run.kind === "chain" ? def.run.tasks : tasksOf(def.run);
@@ -60,6 +64,7 @@ export function workflow<const Id extends string, S extends AnySchema, Out>(def:
     input: first.input as S,
     steps,
     tasks,
+    idempotency: checkIdempotency(`workflow "${def.id}"`, def.idempotency),
     then: (next) => makeChain<S, ComposableOutput<typeof next>>([...tasks, ...tasksOf(next)]),
   };
 }

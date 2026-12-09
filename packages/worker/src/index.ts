@@ -3,6 +3,8 @@ export {
   type WorkerConfig,
   type RunningWorker,
   type Registrable,
+  type WorkerProject,
+  type ConnectionConfig,
   type AuthConfig,
   type TlsConfig,
   type ResultStore,

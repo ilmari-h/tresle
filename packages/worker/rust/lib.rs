@@ -1,12 +1,13 @@
+#[doc(hidden)]
+pub mod api;
 mod client;
 mod config;
 mod error;
-mod id;
+mod logging;
 mod model;
 mod nats;
 #[doc(hidden)]
 pub mod protocol;
-mod result_store;
 mod task;
 mod worker;
 mod workflow_registry;
@@ -20,12 +21,19 @@ pub use config::{
     AuthConfig, ConnectionConfig, ExponentialBackoff, PullBackoff, StreamMode, TlsConfig,
     WorkerConfig,
 };
-pub use error::{ErrorInfo, TaskError, WorkerError};
-pub use id::{ExecutionId, IdError, MAX_ID_BYTES, RunId, TaskId, WorkflowId, WorkflowVersion};
-pub use model::{RetryPolicy, TaskContext};
-pub use protocol::RunTaskNode;
-pub use result_store::{
-    NatsResultsStore, ResultKey, ResultsStore, ResultsStoreError, TaskOutcome, TaskResult,
+pub use error::WorkerError;
+pub use task::Project;
+#[doc(hidden)]
+pub use task::{DynamicTask, Registration};
+pub use tresle_results_store::{
+    ExecutionId, IdError, MAX_ID_BYTES, MAX_PROJECT_ID_BYTES, NatsResultsStore, ProjectId,
+    ResultKey, ResultsStore, ResultsStoreError, RunId, RunTaskNode, TaskId, TaskOutcome,
+    TaskResult, WorkflowId, WorkflowVersion, checkin,
 };
-pub use task::{Composable, Registration, Task, TaskRef, Triggerable, Workflow};
+/// The crate that a task crate depends on. Its items are also exported at the root of this crate.
+pub use tresle_tasks;
+pub use tresle_tasks::{
+    Composable, ErrorInfo, Idempotency, RetryPolicy, Task, TaskContext, TaskError, TaskRef,
+    Triggerable, Workflow,
+};
 pub use worker::{RunningWorker, Worker};

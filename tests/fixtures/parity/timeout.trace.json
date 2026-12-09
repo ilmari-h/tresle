@@ -1,6 +1,6 @@
 [
   {
-    "ack": "task_slow_v1",
+    "ack": "project_task_slow_v1",
     "body": "+TERM",
     "delivery": 1
   },
@@ -9,7 +9,7 @@
       "at": "$AT",
       "attempt": 1,
       "node": {
-        "nodeId": "run:0",
+        "nodeId": "$RUN_ID:0",
         "step": 0,
         "taskId": "slow",
         "taskVersion": 1
@@ -19,27 +19,27 @@
     "headers": {
       "Nats-Expected-Last-Subject-Sequence": "0"
     },
-    "subject": "tresle.history.run.0"
+    "subject": "tresle.history.project.$RUN_ID.0"
   },
   {
     "body": {
       "at": "$AT",
       "attempt": 1,
-      "eventId": "run:0:1:task_started",
+      "eventId": "$RUN_ID:0:1:task_started",
       "input": 1,
       "node": {
-        "nodeId": "run:0",
+        "nodeId": "$RUN_ID:0",
         "step": 0,
         "taskId": "slow",
         "taskVersion": 1
       },
-      "runId": "run",
+      "runId": "$RUN_ID",
       "type": "task_started"
     },
     "headers": {
       "Nats-Expected-Last-Subject-Sequence": "0"
     },
-    "subject": "tresle.history.run.event.run:0:1:task_started"
+    "subject": "tresle.history.project.$RUN_ID.event.$RUN_ID:0:1:task_started"
   },
   {
     "body": {
@@ -51,7 +51,7 @@
       },
       "input": 1,
       "node": {
-        "nodeId": "run:0",
+        "nodeId": "$RUN_ID:0",
         "step": 0,
         "taskId": "slow",
         "taskVersion": 1
@@ -61,16 +61,16 @@
     "headers": {
       "Nats-Expected-Last-Subject-Sequence": "0"
     },
-    "subject": "tresle.result.run.0"
+    "subject": "tresle.result.project.$RUN_ID.0"
   },
   {
     "body": {
       "input": 1
     },
     "headers": {
-      "Nats-Msg-Id": "run:0",
-      "Tresle-Run-Id": "run"
+      "Nats-Msg-Id": "project:$RUN_ID:0",
+      "Tresle-Run-Id": "$RUN_ID"
     },
-    "subject": "tresle.task.slow.1"
+    "subject": "tresle.task.project.slow.1"
   }
 ]

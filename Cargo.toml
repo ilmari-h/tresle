@@ -1,5 +1,5 @@
 [workspace]
-members = ["examples/rust", "packages/worker"]
+members = ["apps/cli", "apps/server", "examples/rust/tasks", "examples/rust/worker", "packages/results_store", "packages/tasks", "packages/worker"]
 resolver = "2"
 
 [workspace.package]
@@ -13,6 +13,7 @@ async-trait = "0.1.89"
 bytes = "1.10.1"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 futures-util = "0.3.31"
+gethostname = "1.1.0"
 nanoid = "0.5.0"
 napi = { version = "3.16.1", default-features = false, features = ["napi4", "async", "dyn-symbols"] }
 napi-build = "2.6.0"
@@ -24,4 +25,5 @@ thiserror = "2.0.17"
 tokio = { version = "1.48.0", features = ["macros", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-util = "0.7.20"
 tracing = "0.1.41"
+tracing-subscriber = { version = "0.3.20", default-features = false, features = ["registry", "std"] }
 

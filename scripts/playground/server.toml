@@ -1,0 +1,16 @@
+listen = "127.0.0.1:3000"
+
+[[projects]]
+id = "reports"
+[projects.connection]
+servers = ["nats://localhost:4222"]
+
+[[projects]]
+id = "shop"
+[projects.connection]
+servers = ["nats://localhost:4222"]
+
+[[projects]]
+id = "billing"
+[projects.connection]
+servers = ["nats://localhost:4222"]

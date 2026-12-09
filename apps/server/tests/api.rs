@@ -1,0 +1,326 @@
+use serde_json::{Value, json};
+use std::time::{Duration, SystemTime};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, TcpStream},
+};
+use tokio_util::sync::CancellationToken;
+use tresle_server::{
+    Server, ServerError,
+    auth::{Keys, Role},
+};
+use tresle_worker::{
+    Client, ConnectionConfig, Project, ProjectId, RunningWorker, StreamMode, Task, TaskContext,
+    TaskError, Worker, WorkerConfig, Workflow,
+};
+
+struct Echo;
+
+impl Task for Echo {
+    const ID: &'static str = "echo";
+    const VERSION: u32 = 2;
+    type Input = i64;
+    type Output = i64;
+    type Deps = ();
+
+    async fn run((): (), input: i64, _: TaskContext) -> Result<i64, TaskError> {
+        Ok(input)
+    }
+}
+
+fn connection() -> ConnectionConfig {
+    ConnectionConfig {
+        servers: vec![std::env::var("NATS_URL").unwrap_or_else(|_| "nats://localhost:4222".into())],
+        stream_mode: Some(StreamMode::Create),
+        ..Default::default()
+    }
+}
+
+struct Fixture {
+    suffix: String,
+    project: ProjectId,
+    address: std::net::SocketAddr,
+    /// A project token of `project`.
+    token: String,
+    admin: String,
+    stop: CancellationToken,
+    serving: tokio::task::JoinHandle<Result<(), ServerError>>,
+}
+
+impl Fixture {
+    async fn start(tokens_valid_after: Option<SystemTime>) -> Self {
+        let suffix = nanoid::nanoid!(8, &nanoid::alphabet::SAFE[2..]).to_lowercase();
+        let project = ProjectId::try_from(format!("api-{suffix}")).unwrap();
+        // Creates the streams, so that the routes find them also with no worker.
+        Client::connect(project.clone(), connection())
+            .await
+            .unwrap()
+            .close()
+            .await
+            .unwrap();
+        let pem = Keys::generate_pem().unwrap();
+        let minter = Keys::from_pem(&pem).unwrap();
+        let mut builder = Server::builder()
+            .signing_key(Keys::from_pem(&pem).unwrap())
+            .project_with_nats_store(project.clone(), connection());
+        if let Some(after) = tokens_valid_after {
+            builder = builder.tokens_valid_after(project.clone(), after);
+        }
+        let server = builder.build().await.unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let stop = CancellationToken::new();
+        let serving = tokio::spawn(server.serve(listener, stop.clone()));
+        let hour = Duration::from_secs(3600);
+        let (token, _) = minter
+            .mint(Role::Project, Some(project.clone()), hour)
+            .unwrap();
+        let (admin, _) = minter.mint(Role::Admin, None, hour).unwrap();
+        Self {
+            suffix,
+            project,
+            address,
+            token,
+            admin,
+            stop,
+            serving,
+        }
+    }
+
+    /// The status and the JSON body.
+    async fn call(
+        &self,
+        method: &str,
+        path: &str,
+        token: Option<&str>,
+        body: Option<Value>,
+    ) -> (u16, Value) {
+        let mut stream = TcpStream::connect(self.address).await.unwrap();
+        let body = body.map(|body| body.to_string()).unwrap_or_default();
+        let auth = token
+            .map(|token| format!("Authorization: Bearer {token}\r\n"))
+            .unwrap_or_default();
+        let request = format!(
+            "{method} {path} HTTP/1.1\r\nHost: test\r\nConnection: close\r\n{auth}Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).await.unwrap();
+        let (head, body) = response.split_once("\r\n\r\n").unwrap();
+        let status = head[9..12].parse().unwrap();
+        (status, serde_json::from_str(body).unwrap_or(Value::Null))
+    }
+
+    async fn get(&self, path: &str) -> Value {
+        let (status, body) = self.call("GET", path, Some(&self.token), None).await;
+        assert_eq!(status, 200, "GET {path}: {body}");
+        body
+    }
+
+    async fn worker(&self, register: impl FnOnce(Project) -> Project) -> RunningWorker {
+        Worker::new(
+            WorkerConfig::default(),
+            vec![register(Project::new(&self.project, connection()).unwrap())],
+        )
+        .start()
+        .await
+        .unwrap()
+    }
+
+    async fn stop(self) {
+        self.stop.cancel();
+        self.serving.await.unwrap().unwrap();
+    }
+}
+
+#[tokio::test]
+async fn the_api_lists_the_live_workers_and_the_tasks_of_the_token() {
+    let f = Fixture::start(None).await;
+    let workflow = Workflow::new(format!("flow-{}", f.suffix), Echo).unwrap();
+    let worker = f
+        .worker(|project| project.workflow(workflow.clone()).task(Echo, (), 4))
+        .await;
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let workers = loop {
+        let workers = f.get("/api/workers").await["workers"]
+            .as_array()
+            .unwrap()
+            .clone();
+        if !workers.is_empty() || tokio::time::Instant::now() > deadline {
+            break workers;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    assert_eq!(workers.len(), 1, "{workers:?}");
+    let registered = &workers[0];
+    assert_eq!(registered["tasks"][0]["taskId"], Echo::ID);
+    assert_eq!(registered["tasks"][0]["concurrency"], 4);
+    assert_eq!(
+        registered["workflows"][0]["version"],
+        workflow.version().as_str()
+    );
+
+    let tasks = f.get("/api/tasks").await["tasks"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(tasks.len(), 1, "{tasks:?}");
+    assert_eq!(tasks[0]["taskId"], Echo::ID);
+    assert_eq!(tasks[0]["version"], Echo::VERSION);
+    assert_eq!(tasks[0]["pending"], 0);
+    assert_eq!(tasks[0]["inProgress"], 0);
+    assert_eq!(tasks[0]["workers"], 1);
+
+    worker.stop().await.unwrap();
+    f.stop().await;
+}
+
+#[tokio::test]
+async fn each_route_checks_the_token() {
+    let f = Fixture::start(None).await;
+    for path in ["/api/workers", "/api/tasks", "/api/runs", "/api/runs/x"] {
+        let (status, _) = f.call("GET", path, None, None).await;
+        assert_eq!(status, 401, "GET {path} with no token");
+        let (status, _) = f.call("GET", path, Some("a.b.c"), None).await;
+        assert_eq!(status, 401, "GET {path} with an invalid token");
+        let (status, _) = f.call("GET", path, Some(&f.admin), None).await;
+        assert_eq!(status, 403, "GET {path} with an admin token");
+    }
+    let (status, _) = f
+        .call(
+            "POST",
+            "/api/tokens",
+            Some(&f.token),
+            Some(json!({ "project": f.project })),
+        )
+        .await;
+    assert_eq!(status, 403, "a project token cannot mint");
+    f.stop().await;
+}
+
+#[tokio::test]
+async fn an_admin_token_mints_a_project_token() {
+    let f = Fixture::start(None).await;
+    let (status, minted) = f
+        .call(
+            "POST",
+            "/api/tokens",
+            Some(&f.admin),
+            Some(json!({ "project": f.project, "ttl": "1h" })),
+        )
+        .await;
+    assert_eq!(status, 200, "{minted}");
+    assert!(minted["expiresAt"].as_str().is_some());
+    let token = minted["token"].as_str().unwrap();
+    let (status, _) = f.call("GET", "/api/tasks", Some(token), None).await;
+    assert_eq!(status, 200);
+
+    let (status, _) = f
+        .call(
+            "POST",
+            "/api/tokens",
+            Some(&f.admin),
+            Some(json!({ "project": "no-such-project" })),
+        )
+        .await;
+    assert_eq!(status, 400);
+    f.stop().await;
+}
+
+#[tokio::test]
+async fn tokens_valid_after_rejects_older_tokens() {
+    let f = Fixture::start(Some(SystemTime::now() + Duration::from_secs(3600))).await;
+    let (status, _) = f.call("GET", "/api/tasks", Some(&f.token), None).await;
+    assert_eq!(status, 401);
+    f.stop().await;
+}
+
+#[tokio::test]
+async fn a_client_triggers_and_reads_a_run_through_the_api() {
+    let f = Fixture::start(None).await;
+    let worker = f.worker(|project| project.task(Echo, (), 1)).await;
+
+    let body = json!({
+        "task": { "id": Echo::ID, "version": Echo::VERSION },
+        "input": 5,
+        "idempotency": { "key": "five", "ttlMs": 60_000 },
+    });
+    let (status, first) = f
+        .call("POST", "/api/runs", Some(&f.token), Some(body.clone()))
+        .await;
+    assert_eq!((status, &first["enqueued"]), (200, &json!(true)), "{first}");
+    let (_, second) = f
+        .call("POST", "/api/runs", Some(&f.token), Some(body))
+        .await;
+    assert_eq!(second["runId"], first["runId"]);
+    assert_eq!(second["enqueued"], false);
+
+    let client = Client::connect_api(&format!("http://{}", f.address), &f.token).unwrap();
+    assert_eq!(client.project(), &f.project);
+    let run_id = client.trigger(&Echo, 7).await.unwrap().run_id;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let record = loop {
+        if let Some(record) = client.get_history(&run_id, 0).await.unwrap() {
+            break record;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "no result for {run_id}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    assert_eq!(
+        (record["status"].as_str(), &record["output"]),
+        (Some("completed"), &json!(7))
+    );
+    let full = f.get(&format!("/api/runs/{run_id}")).await;
+    assert_eq!(full["tasks"][0]["output"], json!(7), "{full}");
+    let light = f.get(&format!("/api/runs/{run_id}?outputs=false")).await;
+    assert_eq!(
+        (
+            &light["status"],
+            &light["tasks"][0]["input"],
+            light["tasks"][0].get("output")
+        ),
+        (&json!("completed"), &json!(7), None),
+        "{light}"
+    );
+
+    let (status, _) = f
+        .call(
+            "GET",
+            &format!("/api/runs/{run_id}/steps/9"),
+            Some(&f.token),
+            None,
+        )
+        .await;
+    assert_eq!(status, 404);
+
+    worker.stop().await.unwrap();
+    f.stop().await;
+}
+
+#[tokio::test]
+async fn a_run_with_no_worker_is_queued() {
+    let f = Fixture::start(None).await;
+    let body = json!({ "task": { "id": Echo::ID, "version": Echo::VERSION }, "input": 3 });
+    let (status, triggered) = f
+        .call("POST", "/api/runs", Some(&f.token), Some(body))
+        .await;
+    assert_eq!(status, 200, "{triggered}");
+    let run_id = triggered["runId"].as_str().unwrap();
+
+    let run = f.get(&format!("/api/runs/{run_id}")).await;
+    assert_eq!(
+        (
+            run["status"].as_str(),
+            run["workflowId"].as_str(),
+            &run["input"]
+        ),
+        (Some("queued"), Some(Echo::ID), &json!(3)),
+        "{run}"
+    );
+    f.stop().await;
+}

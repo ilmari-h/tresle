@@ -17,6 +17,13 @@ export interface RetryPolicy {
 
 export type AnySchema = StandardSchemaV1<any, any>;
 
+export interface Idempotency<In> {
+  /** Milliseconds. The client rounds it up to whole seconds, minimum 1. */
+  ttl: number;
+  /** A function gets the raw input that the caller passes to `trigger`. */
+  key: string | ((input: In) => string);
+}
+
 export interface TaskDefinition<Id extends string, S extends AnySchema, Out> {
   id: Id;
   /** An integer >= 1. Only a worker that registers this version of the task runs its messages. */
@@ -26,6 +33,8 @@ export interface TaskDefinition<Id extends string, S extends AnySchema, Out> {
   retry?: RetryPolicy;
   /** Per attempt deadline, counts as a retryable failure. Default: none. */
   timeoutMs?: number;
+  /** A trigger with the same key inside `ttl` returns the run ID of the first trigger. */
+  idempotency?: Idempotency<StandardSchemaV1.InferInput<NoInfer<S>>>;
 }
 
 export interface Task<Id extends string = string, S extends AnySchema = AnySchema, Out = unknown> {
@@ -35,6 +44,7 @@ export interface Task<Id extends string = string, S extends AnySchema = AnySchem
   readonly input: S;
   readonly retry: Required<RetryPolicy>;
   readonly timeoutMs: number | undefined;
+  readonly idempotency: Idempotency<StandardSchemaV1.InferInput<S>> | undefined;
   readonly run: (input: StandardSchemaV1.InferOutput<S>, ctx: TaskContext) => Out | Promise<Out>;
   then<N extends Composable>(next: N & CompositionCheck<Out, N>): Chain<S, ComposableOutput<N>>;
 }
@@ -105,10 +115,39 @@ export function task<const Id extends string, S extends AnySchema, Out>(
     input: def.input,
     retry,
     timeoutMs: def.timeoutMs,
+    idempotency: checkIdempotency(`task "${def.id}"`, def.idempotency),
     run: def.run,
     then: (next) => makeChain([...tasksOf(self), ...tasksOf(next)]),
   };
   return self;
+}
+
+/** Throws when a key function returns a value that is not a string. */
+export function idempotencyKey(
+  targetId: string,
+  idempotency: Idempotency<unknown>,
+  input: unknown,
+): string {
+  const key = typeof idempotency.key === "function" ? idempotency.key(input) : idempotency.key;
+  if (typeof key !== "string") {
+    throw new Error(`"${targetId}": idempotency.key must return a string, got ${typeof key}`);
+  }
+  return key;
+}
+
+export function checkIdempotency<In>(
+  owner: string,
+  idempotency: Idempotency<In> | undefined,
+): Idempotency<In> | undefined {
+  if (!idempotency) return undefined;
+  const { ttl, key } = idempotency;
+  if (!Number.isFinite(ttl) || ttl <= 0) {
+    throw new Error(`${owner}: idempotency.ttl must be a finite number of milliseconds > 0`);
+  }
+  if (typeof key !== "string" && typeof key !== "function") {
+    throw new Error(`${owner}: idempotency.key must be a string or a function`);
+  }
+  return { ttl, key };
 }
 
 export function makeChain<S extends AnySchema, Out>(tasks: readonly WorkflowTask[]): Chain<S, Out> {

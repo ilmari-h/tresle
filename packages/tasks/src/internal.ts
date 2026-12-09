@@ -14,6 +14,7 @@ export const HISTORY_STREAM = "TRESLE_HISTORY";
 export const RESULTS_STREAM = "TRESLE_RESULTS";
 export const WORKFLOWS_STREAM = "TRESLE_WORKFLOWS";
 export const ADVISORIES_STREAM = "TRESLE_ADVISORIES";
+export const IDEMPOTENCY_STREAM = "TRESLE_IDEMPOTENCY";
 
 export const Header = {
   RunId: "Tresle-Run-Id",
@@ -24,38 +25,58 @@ export const Header = {
 } as const;
 
 export const subjects = {
-  task: (taskId: string, version: number) => `tresle.task.${taskId}.${version}`,
-  history: (runId: string, key: HistoryKey) => {
+  task: (project: string, taskId: string, version: number) => {
+    assertValidProjectId(project);
+    return `tresle.task.${project}.${taskId}.${version}`;
+  },
+  history: (project: string, runId: string, key: HistoryKey) => {
+    assertValidProjectId(project);
     assertValidRunId(runId);
-    return `tresle.history.${runId}.${key}`;
+    return `tresle.history.${project}.${runId}.${key}`;
   },
   result: (key: ResultKey) => {
+    assertValidProjectId(key.projectId);
     assertValidRunId(key.runId);
     assertValidExecutionId(key.executionId);
-    return `tresle.result.${key.runId}.${key.executionId}`;
+    return `tresle.result.${key.projectId}.${key.runId}.${key.executionId}`;
   },
-  workflow: (workflowId: string, version: string) => {
+  workflow: (project: string, workflowId: string, version: string) => {
+    assertValidProjectId(project);
     assertValidId("workflow id", workflowId);
     assertValidId("workflow version", version);
-    return `tresle.workflow.${workflowId}.${version}`;
+    return `tresle.workflow.${project}.${workflowId}.${version}`;
   },
-  event: (runId: string, eventId: string) => {
+  event: (project: string, runId: string, eventId: string) => {
+    assertValidProjectId(project);
     assertValidRunId(runId);
-    return `tresle.history.${runId}.event.${eventId}`;
+    return `tresle.history.${project}.${runId}.event.${eventId}`;
+  },
+  /** The hash is the first 32 hex characters of the SHA-256 of the UTF-8 key. */
+  idempotency: (project: string, targetId: string, key: string) => {
+    assertValidProjectId(project);
+    assertValidId("idempotency target id", targetId);
+    const hash = createHash("sha256").update(key).digest("hex").slice(0, 32);
+    return `tresle.idempotency.${project}.${targetId}.${hash}`;
   },
   maxDeliveriesAdvisory: `$JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES.${TASKS_STREAM}.*`,
+};
+
+export const consumers = {
+  task: (project: string, taskId: string, version: number) =>
+    `${project}_task_${taskId}_v${version}`,
 };
 
 /** A task step index. */
 export type HistoryKey = number;
 
 export interface ResultKey {
+  projectId: string;
   runId: string;
   executionId: string;
 }
 
 export const msgIds = {
-  step: (runId: string, step: number) => `${runId}:${step}`,
+  step: (project: string, runId: string, step: number) => `${project}:${runId}:${step}`,
 };
 
 type StreamConfig = Parameters<JetStreamManager["streams"]["add"]>[0] & { name: string };
@@ -103,6 +124,14 @@ export const DEFAULT_STREAMS: readonly StreamConfig[] = [
     retention: RetentionPolicy.Workqueue,
     storage: StorageType.File,
     max_age: nanos(7 * DAY_MS),
+  },
+  {
+    name: IDEMPOTENCY_STREAM,
+    subjects: ["tresle.idempotency.>"],
+    retention: RetentionPolicy.Limits,
+    storage: StorageType.File,
+    max_msgs_per_subject: 1,
+    allow_msg_ttl: true,
   },
 ];
 
@@ -155,6 +184,9 @@ async function ensureStream(
         `and include the subjects ${JSON.stringify(cfg.subjects)}.`,
     );
   }
+  if (cfg.allow_msg_ttl && !existing.allow_msg_ttl) {
+    throw new Error(`stream ${cfg.name} is not compatible with tresle. Set allow_msg_ttl to true.`);
+  }
 }
 
 const ID_ALPHABET = new Set(urlAlphabet);
@@ -166,6 +198,18 @@ export function assertValidId(kind: string, value: string): void {
   }
   if (value.length === 0 || ![...value].every((character) => ID_ALPHABET.has(character))) {
     throw new Error(`invalid ${kind}: use only letters, digits, "_" and "-"`);
+  }
+}
+
+export const MAX_PROJECT_ID_BYTES = 64;
+const PROJECT_ID = /^[A-Za-z0-9-]+$/;
+
+export function assertValidProjectId(value: string): void {
+  if (value.length > MAX_PROJECT_ID_BYTES) {
+    throw new Error(`invalid project id: must not exceed ${MAX_PROJECT_ID_BYTES} bytes`);
+  }
+  if (!PROJECT_ID.test(value)) {
+    throw new Error(`invalid project id: use only letters, digits and "-"`);
   }
 }
 
@@ -283,11 +327,12 @@ export function workflowVersion(steps: readonly WorkflowStep[]): string {
 
 export async function readWorkflowDefinition(
   jsm: JetStreamManager,
+  project: string,
   workflowId: string,
   version: string,
 ): Promise<WorkflowDefinition | undefined> {
   const stored = await jsm.streams.getMessage(WORKFLOWS_STREAM, {
-    last_by_subj: subjects.workflow(workflowId, version),
+    last_by_subj: subjects.workflow(project, workflowId, version),
   });
   return stored ? stored.json<WorkflowDefinition>() : undefined;
 }
@@ -304,10 +349,11 @@ export async function readResult(
 
 export async function readHistory(
   jsm: JetStreamManager,
+  project: string,
   runId: string,
   key: HistoryKey,
 ): Promise<HistoryRecord | undefined> {
-  return readResult(jsm, { runId, executionId: String(key) });
+  return readResult(jsm, { projectId: project, runId, executionId: String(key) });
 }
 
 export { isNonRetryable } from "./errors.ts";

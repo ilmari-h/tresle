@@ -12,9 +12,13 @@ import {
   type AnyWorkflow,
 } from "@tresle/tasks";
 import { readHistory, TASKS_STREAM } from "@tresle/tasks/internal";
+import { unsafeSkipCheckIn } from "@tresle/worker/internal";
 import { Worker, type Logger, type Registrable } from "@tresle/worker";
 import { z } from "zod";
 import scenarios from "./fixtures/parity/scenarios.json";
+
+const testWorker = (...args: ConstructorParameters<typeof Worker>) =>
+  unsafeSkipCheckIn(new Worker(...args));
 
 const servers = process.env.NATS_URL ?? "nats://localhost:4222";
 const quiet: Logger = { info() {}, warn() {}, error() {} };
@@ -40,13 +44,16 @@ interface Scenario {
 
 type Entry = Record<string, unknown>;
 
-function makeTask(spec: TaskSpec, suffix: string): AnyTask {
+const duplicateIdempotency = { ttl: 60_000, key: "duplicate" };
+
+function makeTask(spec: TaskSpec, suffix: string, idempotent: boolean): AnyTask {
   return task({
     id: `${spec.name}${suffix}`,
     version: 1,
     input: z.number(),
     retry: spec.retry,
     timeoutMs: spec.timeoutMs,
+    idempotency: idempotent ? duplicateIdempotency : undefined,
     run: (n, ctx) => {
       switch (spec.behavior) {
         case "add_one":
@@ -77,11 +84,30 @@ function maskTimes(value: unknown): unknown {
   return value;
 }
 
+interface Captured {
+  subject: string;
+  reply: string | undefined;
+  headers: Msg["headers"];
+  body: string;
+}
+
+const capture = (msg: Msg): Captured => ({
+  subject: msg.subject,
+  reply: msg.reply,
+  headers: msg.headers,
+  body: msg.string(),
+});
+
 /** Mirrors `normalize` in parity.rs. */
-function normalize(msg: Msg, suffix: string, versions: string[]): Entry | undefined {
+function normalize(
+  msg: Captured,
+  suffix: string,
+  versions: string[],
+  runId: string,
+): Entry | undefined {
   const delivery = msg.reply?.startsWith("$JS.ACK.") ?? false;
   if (!msg.subject.includes(suffix) || delivery) return undefined;
-  const body = msg.string();
+  const body = msg.body;
   let entry: Entry;
   const ackPrefix = `$JS.ACK.${TASKS_STREAM}.`;
   if (msg.subject.startsWith(ackPrefix)) {
@@ -101,12 +127,14 @@ function normalize(msg: Msg, suffix: string, versions: string[]): Entry | undefi
         parsed = body;
       }
     }
+    if (msg.subject.startsWith("tresle.idempotency.")) parsed = "$RUN_ID";
     entry = { subject: msg.subject, headers, body: maskTimes(parsed) };
   } else {
     return undefined;
   }
   let text = JSON.stringify(entry);
   for (const version of versions) text = text.replaceAll(version, "$WORKFLOW_VERSION");
+  text = text.replaceAll(runId, "$RUN_ID");
   return JSON.parse(text.replaceAll(suffix, "")) as Entry;
 }
 
@@ -114,28 +142,38 @@ const sortKey = (entry: Entry) => (entry.subject as string) ?? `ack ${entry.ack 
 
 async function trace(scenario: Scenario, nc: NatsConnection, jsm: JetStreamManager) {
   const suffix = `-${nuid.next().slice(-10).toLowerCase()}`;
+  const project = `project${suffix}`;
   const parts = new Map<string, AnyTask | AnyWorkflow>();
-  for (const spec of scenario.tasks) parts.set(spec.name, makeTask(spec, suffix));
+  const idempotent = (name: string) => scenario.duplicate === true && name === scenario.target;
+  for (const spec of scenario.tasks) {
+    parts.set(spec.name, makeTask(spec, suffix, idempotent(spec.name)));
+  }
   for (const spec of scenario.workflows ?? []) {
     const [first, ...rest] = spec.steps.map((name) => parts.get(name)!);
     const run = rest.reduce((chain: any, next) => chain.then(next), first);
-    parts.set(spec.name, workflow({ id: `${spec.name}${suffix}`, run }));
+    parts.set(
+      spec.name,
+      workflow({
+        id: `${spec.name}${suffix}`,
+        run,
+        idempotency: idempotent(spec.name) ? duplicateIdempotency : undefined,
+      }),
+    );
   }
 
   // The versions hash the IDs, and the IDs contain the suffix.
   const versions = [...parts.values()].flatMap((part) =>
     part.kind === "workflow" ? [part.version] : [],
   );
-  const entries: Entry[] = [];
+  // Normalize after the first trigger returns the run ID.
+  const captured: Captured[] = [];
   const sub = nc.subscribe(">", {
     callback: (_error, msg) => {
-      const entry = normalize(msg, suffix, versions);
-      if (entry) entries.push(entry);
+      if (msg.subject.includes(suffix)) captured.push(capture(msg));
     },
   });
   await nc.flush();
 
-  const runId = `run${suffix}`;
   const target = parts.get(scenario.target)!;
   const registrations: Registrable[] = [];
   for (const part of parts.values()) {
@@ -143,31 +181,33 @@ async function trace(scenario: Scenario, nc: NatsConnection, jsm: JetStreamManag
     else if (part === target) registrations.push({ workflow: part });
   }
   // The worker registers the workflow before the client can trigger it.
-  const worker = await new Worker({ servers, logger: quiet }, registrations).start();
+  const worker = await testWorker({ logger: quiet }, [
+    { project, connection: { servers }, tasks: registrations },
+  ]).start();
 
-  const client = await createClient({ servers });
-  for (let i = 0; i < (scenario.duplicate ? 2 : 1); i++) {
-    await client.trigger(target as any, scenario.input, { runId });
-  }
+  const client = await createClient({ servers, project });
+  const { runId } = await client.trigger(target as any, scenario.input);
+  if (scenario.duplicate) await client.trigger(target as any, scenario.input);
 
   const lastStep = target.kind === "workflow" ? target.steps.length - 1 : 0;
   const deadline = Date.now() + 10_000;
   terminal: while (Date.now() < deadline) {
     for (let step = 0; step <= lastStep; step++) {
-      const result = await readHistory(jsm, runId, step);
+      const result = await readHistory(jsm, project, runId, step);
       if (!result) break;
       if (result.status === "failed" || step === lastStep) break terminal;
     }
     await Bun.sleep(50);
   }
-  for (let before = -1; before !== entries.length;) {
-    before = entries.length;
+  for (let before = -1; before !== captured.length;) {
+    before = captured.length;
     await Bun.sleep(500);
   }
 
   sub.unsubscribe();
   await worker.stop();
   await client.close();
+  const entries = captured.flatMap<Entry>((msg) => normalize(msg, suffix, versions, runId) ?? []);
   // Plain code unit order, like the byte order of `sort_by_key` in parity.rs.
   return entries.sort((a, b) => {
     const [x, y] = [sortKey(a), sortKey(b)];

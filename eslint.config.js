@@ -1,6 +1,5 @@
 import js from "@eslint/js";
 import prettier from "eslint-config-prettier";
-import reactHooks from "eslint-plugin-react-hooks";
 import globals from "globals";
 import tseslint from "typescript-eslint";
 
@@ -35,12 +34,6 @@ export default tseslint.config(
       "@typescript-eslint/no-unsafe-return": "off",
       "@typescript-eslint/no-unsafe-call": "off",
     },
-  },
-  {
-    files: ["apps/admin/web/**/*.tsx"],
-    plugins: { "react-hooks": reactHooks },
-    languageOptions: { globals: globals.browser },
-    rules: reactHooks.configs.recommended.rules,
   },
   {
     files: ["tests/**", "**/*.test.ts"],

@@ -80,15 +80,17 @@ async fn the_last_attempt_records_the_failure() {
 }
 
 #[tokio::test]
-async fn a_trigger_with_the_same_run_id_runs_the_task_one_time() {
+async fn a_trigger_with_the_same_idempotency_key_runs_the_task_one_time() {
     let w = World::new().await;
     let calls = Counter::default();
-    let once = w.task("once", counted(&calls, |_: Value| ()));
-    let run_id = w.id("run");
+    let once = w
+        .task("once", counted(&calls, |_: Value| ()))
+        .idempotency(Duration::from_secs(60), |_| "once".into());
 
-    let (_, first) = w.trigger_as(&run_id, &once, Value::Null).await;
-    let (run, second) = w.trigger_as(&run_id, &once, Value::Null).await;
+    let (first_run, first) = w.trigger_enqueued(&once, Value::Null).await;
+    let (run, second) = w.trigger_enqueued(&once, Value::Null).await;
     assert_eq!((first, second), (true, false));
+    assert_eq!(first_run.id, run.id);
 
     w.worker([once.clone().registration(1)]).await;
     run.result(0).await;
@@ -165,10 +167,10 @@ async fn the_worker_ignores_forged_step_and_node_headers() {
     let node = json!({ "nodeId": format!("{}:9", run.id), "step": 9, "taskId": "forged" });
     headers.insert("Tresle-Node", node.to_string().as_str());
     w.publish(
-        protocol::task_subject(add.id(), add.version()),
+        protocol::task_subject(&w.project, add.id(), add.version()),
         headers,
         &json!({ "input": { "a": 2, "b": 3 } }),
-        &format!("{}:0", run.id),
+        &protocol::step_message_id(&w.project, &run.id, 0),
     )
     .await;
 

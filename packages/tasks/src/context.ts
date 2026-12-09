@@ -1,4 +1,5 @@
 export interface TaskContext {
+  readonly projectId: string;
   readonly taskId: string;
   readonly runId: string;
   readonly workflowId: string | undefined;

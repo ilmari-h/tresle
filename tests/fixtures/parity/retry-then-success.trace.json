@@ -1,16 +1,16 @@
 [
   {
-    "ack": "task_flaky_v1",
+    "ack": "project_task_flaky_v1",
     "body": "-NAK {\"delay\":10000000}",
     "delivery": 1
   },
   {
-    "ack": "task_flaky_v1",
+    "ack": "project_task_flaky_v1",
     "body": "-NAK {\"delay\":20000000}",
     "delivery": 2
   },
   {
-    "ack": "task_flaky_v1",
+    "ack": "project_task_flaky_v1",
     "body": "+ACK",
     "delivery": 3
   },
@@ -19,7 +19,7 @@
       "at": "$AT",
       "attempt": 3,
       "node": {
-        "nodeId": "run:0",
+        "nodeId": "$RUN_ID:0",
         "step": 0,
         "taskId": "flaky",
         "taskVersion": 1
@@ -29,105 +29,105 @@
     "headers": {
       "Nats-Expected-Last-Subject-Sequence": "0"
     },
-    "subject": "tresle.history.run.0"
+    "subject": "tresle.history.project.$RUN_ID.0"
   },
   {
     "body": {
       "at": "$AT",
       "attempt": 1,
-      "eventId": "run:0:1:task_retrying",
+      "eventId": "$RUN_ID:0:1:task_retrying",
       "node": {
-        "nodeId": "run:0",
+        "nodeId": "$RUN_ID:0",
         "step": 0,
         "taskId": "flaky",
         "taskVersion": 1
       },
-      "runId": "run",
+      "runId": "$RUN_ID",
       "type": "task_retrying"
     },
     "headers": {
       "Nats-Expected-Last-Subject-Sequence": "0"
     },
-    "subject": "tresle.history.run.event.run:0:1:task_retrying"
+    "subject": "tresle.history.project.$RUN_ID.event.$RUN_ID:0:1:task_retrying"
   },
   {
     "body": {
       "at": "$AT",
       "attempt": 1,
-      "eventId": "run:0:1:task_started",
+      "eventId": "$RUN_ID:0:1:task_started",
       "input": 1,
       "node": {
-        "nodeId": "run:0",
+        "nodeId": "$RUN_ID:0",
         "step": 0,
         "taskId": "flaky",
         "taskVersion": 1
       },
-      "runId": "run",
+      "runId": "$RUN_ID",
       "type": "task_started"
     },
     "headers": {
       "Nats-Expected-Last-Subject-Sequence": "0"
     },
-    "subject": "tresle.history.run.event.run:0:1:task_started"
+    "subject": "tresle.history.project.$RUN_ID.event.$RUN_ID:0:1:task_started"
   },
   {
     "body": {
       "at": "$AT",
       "attempt": 2,
-      "eventId": "run:0:2:task_retrying",
+      "eventId": "$RUN_ID:0:2:task_retrying",
       "node": {
-        "nodeId": "run:0",
+        "nodeId": "$RUN_ID:0",
         "step": 0,
         "taskId": "flaky",
         "taskVersion": 1
       },
-      "runId": "run",
+      "runId": "$RUN_ID",
       "type": "task_retrying"
     },
     "headers": {
       "Nats-Expected-Last-Subject-Sequence": "0"
     },
-    "subject": "tresle.history.run.event.run:0:2:task_retrying"
+    "subject": "tresle.history.project.$RUN_ID.event.$RUN_ID:0:2:task_retrying"
   },
   {
     "body": {
       "at": "$AT",
       "attempt": 2,
-      "eventId": "run:0:2:task_started",
+      "eventId": "$RUN_ID:0:2:task_started",
       "input": 1,
       "node": {
-        "nodeId": "run:0",
+        "nodeId": "$RUN_ID:0",
         "step": 0,
         "taskId": "flaky",
         "taskVersion": 1
       },
-      "runId": "run",
+      "runId": "$RUN_ID",
       "type": "task_started"
     },
     "headers": {
       "Nats-Expected-Last-Subject-Sequence": "0"
     },
-    "subject": "tresle.history.run.event.run:0:2:task_started"
+    "subject": "tresle.history.project.$RUN_ID.event.$RUN_ID:0:2:task_started"
   },
   {
     "body": {
       "at": "$AT",
       "attempt": 3,
-      "eventId": "run:0:3:task_started",
+      "eventId": "$RUN_ID:0:3:task_started",
       "input": 1,
       "node": {
-        "nodeId": "run:0",
+        "nodeId": "$RUN_ID:0",
         "step": 0,
         "taskId": "flaky",
         "taskVersion": 1
       },
-      "runId": "run",
+      "runId": "$RUN_ID",
       "type": "task_started"
     },
     "headers": {
       "Nats-Expected-Last-Subject-Sequence": "0"
     },
-    "subject": "tresle.history.run.event.run:0:3:task_started"
+    "subject": "tresle.history.project.$RUN_ID.event.$RUN_ID:0:3:task_started"
   },
   {
     "body": {
@@ -135,7 +135,7 @@
       "attempt": 3,
       "input": 1,
       "node": {
-        "nodeId": "run:0",
+        "nodeId": "$RUN_ID:0",
         "step": 0,
         "taskId": "flaky",
         "taskVersion": 1
@@ -146,16 +146,16 @@
     "headers": {
       "Nats-Expected-Last-Subject-Sequence": "0"
     },
-    "subject": "tresle.result.run.0"
+    "subject": "tresle.result.project.$RUN_ID.0"
   },
   {
     "body": {
       "input": 1
     },
     "headers": {
-      "Nats-Msg-Id": "run:0",
-      "Tresle-Run-Id": "run"
+      "Nats-Msg-Id": "project:$RUN_ID:0",
+      "Tresle-Run-Id": "$RUN_ID"
     },
-    "subject": "tresle.task.flaky.1"
+    "subject": "tresle.task.project.flaky.1"
   }
 ]

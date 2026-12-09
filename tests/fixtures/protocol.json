@@ -1,4 +1,5 @@
 {
+  "projectId": "sample-project",
   "taskId": "sample-task",
   "taskVersion": 3,
   "workflowId": "sample-workflow",
@@ -18,21 +19,24 @@
   "runId": "run-1",
   "step": 2,
   "subjects": {
-    "task": "tresle.task.sample-task.3",
-    "history": "tresle.history.run-1.2",
-    "result": "tresle.result.run-1.2",
-    "workflow": "tresle.workflow.sample-workflow.fb1849a19688c323"
+    "task": "tresle.task.sample-project.sample-task.3",
+    "history": "tresle.history.sample-project.run-1.2",
+    "result": "tresle.result.sample-project.run-1.2",
+    "workflow": "tresle.workflow.sample-project.sample-workflow.fb1849a19688c323",
+    "event": "tresle.history.sample-project.run-1.event.run-1:2:1:task_started",
+    "idempotency": "tresle.idempotency.sample-project.sample-task.3bf8b157c4238eefe5ae4a66eca81c6b"
   },
   "consumers": {
-    "task": "task_sample-task_v3"
+    "task": "sample-project_task_sample-task_v3"
   },
   "messageIds": {
-    "step": "run-1:2"
+    "step": "sample-project:run-1:2"
   },
   "headers": {
     "Tresle-Run-Id": "run-1",
     "Tresle-Step": "2",
     "Tresle-Workflow": "sample-workflow",
     "Tresle-Workflow-Version": "fb1849a19688c323"
-  }
+  },
+  "idempotencyKey": "order-42"
 }

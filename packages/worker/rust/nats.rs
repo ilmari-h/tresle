@@ -1,10 +1,13 @@
 use crate::{
     config::{AuthConfig, ConnectionConfig, StreamMode},
     error::WorkerError,
-    protocol::{ADVISORIES_STREAM, HISTORY_STREAM, RESULTS_STREAM, TASKS_STREAM, WORKFLOWS_STREAM},
+    protocol::{
+        self, ADVISORIES_STREAM, HISTORY_STREAM, IDEMPOTENCY_STREAM, PRESENCE_MAX_AGE,
+        RESULTS_STREAM, TASKS_STREAM, WORKERS_BUCKET, WORKFLOWS_STREAM,
+    },
 };
 use async_nats::jetstream::{
-    self,
+    self, kv,
     stream::{Config as StreamConfig, RetentionPolicy, StorageType},
 };
 use std::time::Duration;
@@ -46,7 +49,6 @@ pub(crate) async fn connect(config: &ConnectionConfig) -> Result<async_nats::Cli
 pub(crate) async fn ensure_streams(
     context: &jetstream::Context,
     mode: StreamMode,
-    include_results: bool,
 ) -> Result<(), WorkerError> {
     let configs = [
         StreamConfig {
@@ -83,10 +85,17 @@ pub(crate) async fn ensure_streams(
             ..Default::default()
         },
         StreamConfig {
+            name: IDEMPOTENCY_STREAM.into(),
+            subjects: vec!["tresle.idempotency.>".into()],
+            retention: RetentionPolicy::Limits,
+            storage: StorageType::File,
+            max_messages_per_subject: 1,
+            allow_message_ttl: true,
+            ..Default::default()
+        },
+        StreamConfig {
             name: ADVISORIES_STREAM.into(),
-            subjects: vec![format!(
-                "$JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES.{TASKS_STREAM}.*"
-            )],
+            subjects: vec![protocol::max_deliveries_advisory("*")],
             retention: RetentionPolicy::WorkQueue,
             storage: StorageType::File,
             max_age: DAY * 7,
@@ -94,9 +103,6 @@ pub(crate) async fn ensure_streams(
         },
     ];
     for config in configs {
-        if !include_results && config.name == RESULTS_STREAM {
-            continue;
-        }
         let stream = match context.get_stream(&config.name).await {
             Ok(stream) => stream,
             Err(_error) if matches!(mode, StreamMode::Create) => context
@@ -115,12 +121,32 @@ pub(crate) async fn ensure_streams(
             .subjects
             .iter()
             .any(|subject| !existing.subjects.contains(subject));
-        if existing.retention != config.retention || missing {
+        if existing.retention != config.retention
+            || missing
+            || (config.allow_message_ttl && !existing.allow_message_ttl)
+        {
             return Err(WorkerError::Config(format!(
                 "stream {} is not compatible with tresle",
                 config.name
             )));
         }
+    }
+    if context.get_key_value(WORKERS_BUCKET).await.is_err() {
+        if !matches!(mode, StreamMode::Create) {
+            return Err(WorkerError::Config(format!(
+                "key-value bucket {WORKERS_BUCKET} does not exist. Create it on the NATS server before you start tresle. To create it automatically in local development, set NODE_ENV=development."
+            )));
+        }
+        context
+            .create_key_value(kv::Config {
+                bucket: WORKERS_BUCKET.into(),
+                history: 1,
+                max_age: PRESENCE_MAX_AGE,
+                storage: StorageType::File,
+                ..Default::default()
+            })
+            .await
+            .map_err(WorkerError::nats)?;
     }
     Ok(())
 }

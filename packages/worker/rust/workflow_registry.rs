@@ -1,8 +1,8 @@
 use crate::{
-    WorkflowId, WorkflowVersion,
+    ProjectId, WorkflowId, WorkflowVersion,
     error::WorkerError,
     protocol::{self, WORKFLOWS_STREAM},
-    task::{WorkflowStep, workflow_version},
+    tresle_tasks::{WorkflowStep, workflow_version},
 };
 use async_nats::jetstream::{self, message::PublishMessage, stream::LastRawMessageErrorKind};
 use bytes::Bytes;
@@ -30,7 +30,7 @@ impl WorkflowDefinition {
     }
 }
 
-type DefinitionKey = (WorkflowId, WorkflowVersion);
+type DefinitionKey = (ProjectId, WorkflowId, WorkflowVersion);
 
 /// Workflow definitions that workers write to `TRESLE_WORKFLOWS`. An entry never changes.
 #[derive(Clone)]
@@ -49,10 +49,11 @@ impl NatsWorkflowRegistry {
 
     pub async fn get(
         &self,
+        project: &ProjectId,
         workflow_id: &WorkflowId,
         version: &WorkflowVersion,
     ) -> Result<Option<Arc<WorkflowDefinition>>, WorkerError> {
-        let key = (workflow_id.clone(), version.clone());
+        let key = (project.clone(), workflow_id.clone(), version.clone());
         if let Some(definition) = self.cache.lock().unwrap().get(&key) {
             return Ok(Some(definition.clone()));
         }
@@ -62,7 +63,11 @@ impl NatsWorkflowRegistry {
             .await
             .map_err(WorkerError::nats)?;
         let message = match stream
-            .get_last_raw_message_by_subject(&protocol::workflow_subject(workflow_id, version))
+            .get_last_raw_message_by_subject(&protocol::workflow_subject(
+                project,
+                workflow_id,
+                version,
+            ))
             .await
         {
             Ok(message) => message,
@@ -88,18 +93,23 @@ impl NatsWorkflowRegistry {
 
     /// Writes the definition if its key has no entry. The key is a hash of the steps, so an
     /// existing entry has the same steps.
-    pub async fn register(&self, definition: &WorkflowDefinition) -> Result<(), WorkerError> {
+    pub async fn register(
+        &self,
+        project: &ProjectId,
+        definition: &WorkflowDefinition,
+    ) -> Result<(), WorkerError> {
         let payload = Bytes::from(serde_json::to_vec(definition).map_err(WorkerError::protocol)?);
         let publish = PublishMessage::build()
             .payload(payload)
             .expected_last_subject_sequence(0);
-        let subject = protocol::workflow_subject(&definition.workflow_id, &definition.version);
+        let subject =
+            protocol::workflow_subject(project, &definition.workflow_id, &definition.version);
         if let Ok(ack) = self.context.send_publish(subject, publish).await
             && ack.await.is_ok()
         {
             return Ok(());
         }
-        self.get(&definition.workflow_id, &definition.version)
+        self.get(project, &definition.workflow_id, &definition.version)
             .await?
             .map(|_| ())
             .ok_or_else(|| {
