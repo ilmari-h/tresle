@@ -424,6 +424,16 @@ describe("worker", () => {
     expect(() => worker(1.5)).toThrow(/concurrency/);
   });
 
+  test("an invalid global task timeout throws", async () => {
+    const t = task({ id: `bad-timeout-${uid()}`, version: 1, input: z.object({}), run: () => {} });
+    for (const globalTaskTimeoutMs of [0, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+      const worker = new Worker({ globalTaskTimeoutMs }, [
+        { project, connection: { servers }, tasks: [{ task: t }] },
+      ]);
+      await expect(worker.start()).rejects.toThrow(/globalTaskTimeoutMs/);
+    }
+  });
+
   test("an invalid project ID throws", () => {
     const t = task({ id: `bad-project-${uid()}`, version: 1, input: z.object({}), run: () => {} });
     for (const id of ["", "a_b", "a.b", "p".repeat(65)]) {

@@ -1,13 +1,13 @@
 use super::{
     Engine, PredecessorOutput, ResolveExecution, TaskInputEnvelope, append_workflow_terminal,
-    commit_result, enqueue_next, load_predecessor_output, now, resolve_execution, run_poller,
-    upsert_consumer,
+    commit_result, enqueue_next, load_predecessor_output, now, poller::run_poller,
+    resolve_execution, upsert_consumer,
 };
 use crate::{
     ProjectId,
     error::{ErrorInfo, WorkerError},
     protocol::{self, ADVISORIES_STREAM, IncomingTaskHeaders, TASKS_STREAM},
-    task::ErasedTask,
+    task::UntypedTask,
 };
 use async_nats::jetstream::{self, AckKind, consumer::PullConsumer};
 use serde::Deserialize;
@@ -27,7 +27,6 @@ struct Advisory {
 
 pub(super) struct Reaper {
     engine: Arc<Engine>,
-    name: String,
     consumer: PullConsumer,
 }
 
@@ -36,21 +35,21 @@ impl Reaper {
     pub(super) async fn create(
         engine: &Arc<Engine>,
         project: &ProjectId,
-        task: &ErasedTask,
-        task_consumer: &str,
+        task: &UntypedTask,
+        task_consumer: &PullConsumer,
     ) -> Result<Self, WorkerError> {
-        let name = protocol::reaper_consumer(project, &task.id, task.version);
         let consumer = upsert_consumer(
             engine,
             ADVISORIES_STREAM,
-            &name,
-            Some(protocol::max_deliveries_advisory(task_consumer)),
+            &protocol::reaper_consumer(project, &task.id, task.version),
+            Some(protocol::max_deliveries_advisory(
+                &task_consumer.cached_info().name,
+            )),
             REAPER_MAX_DELIVER,
         )
         .await?;
         Ok(Self {
             engine: engine.clone(),
-            name,
             consumer,
         })
     }
@@ -59,7 +58,7 @@ impl Reaper {
         let log_dispatch = self.engine.log_dispatch.clone();
         tokio::spawn(
             async move {
-                run_poller(self.engine, self.name, self.consumer, reap).await;
+                run_poller(self.engine, self.consumer, reap).await;
             }
             .with_subscriber(log_dispatch),
         )

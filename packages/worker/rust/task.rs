@@ -10,7 +10,7 @@ use tresle_tasks::{
 };
 
 #[derive(Clone)]
-pub(crate) struct ErasedTask {
+pub(crate) struct UntypedTask {
     pub id: TaskId,
     pub version: u32,
     pub retry: RetryPolicy,
@@ -51,7 +51,7 @@ where
 
 pub(crate) enum RegistrationItem {
     Task {
-        task: ErasedTask,
+        task: UntypedTask,
         concurrency: usize,
     },
     Workflow {
@@ -97,7 +97,7 @@ impl Project {
     /// Runs `T` with up to `concurrency` runs at the same time. Each run gets a clone of `deps`.
     pub fn task<T: Task>(mut self, _task: T, deps: T::Deps, concurrency: usize) -> Self {
         let id = task_id::<T>();
-        let erased = ErasedTask {
+        let untyped_task = UntypedTask {
             handler: handler(id.clone(), move |input, context| {
                 T::run(deps.clone(), input, context)
             }),
@@ -108,7 +108,7 @@ impl Project {
         };
         self.registrations.push(Registration {
             item: RegistrationItem::Task {
-                task: erased,
+                task: untyped_task,
                 concurrency,
             },
         });
@@ -144,7 +144,7 @@ type IdempotencyKey<I> = Arc<dyn Fn(&I) -> String + Send + Sync>;
 /// A task with a runtime ID and a closure as the handler.
 #[doc(hidden)]
 pub struct DynamicTask<I, O> {
-    task: ErasedTask,
+    task: UntypedTask,
     idempotency: Option<(Duration, IdempotencyKey<I>)>,
     marker: PhantomData<fn(I) -> O>,
 }
@@ -171,7 +171,7 @@ where
     {
         let reference = TaskRef::<I, O>::new(id, version)?;
         Ok(Self {
-            task: ErasedTask {
+            task: UntypedTask {
                 id: reference.id().clone(),
                 version,
                 retry: RetryPolicy::default(),

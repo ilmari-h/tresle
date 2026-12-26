@@ -128,6 +128,30 @@ async fn a_timeout_cancels_the_context_and_fails_the_attempt() {
     .await;
 }
 
+#[tokio::test]
+async fn the_global_timeout_limits_tasks_with_no_timeout_or_a_longer_one() {
+    let w = World::new().await;
+    let pending = |_: Value, _: TaskContext| std::future::pending::<Result<(), TaskError>>();
+    let unset = w.task("unset", pending).retry(retry(1));
+    let longer = w
+        .task("longer", pending)
+        .timeout_ms(600_000)
+        .retry(retry(1));
+    w.worker_with(
+        |config| config.global_task_timeout_ms = 200,
+        [
+            unset.clone().registration(1),
+            longer.clone().registration(1),
+        ],
+    )
+    .await;
+
+    for task in [&unset, &longer] {
+        let run = w.trigger(task, Value::Null).await;
+        assert_eq!(run.error(0).await["name"], "TimeoutError");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_heartbeat_keeps_a_short_lease_alive_during_blocking_work() {
     let w = World::new().await;

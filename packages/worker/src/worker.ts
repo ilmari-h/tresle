@@ -54,6 +54,8 @@ export interface ConnectionConfig {
 }
 
 export interface WorkerConfig {
+  /** Maximum duration in ms of each task attempt. A task can set only a shorter `timeoutMs`. Default: no limit. */
+  globalTaskTimeoutMs?: number;
   /** Lease length. The worker extends it with a heartbeat at a third of this value. Default 30000. */
   ackWaitMs?: number;
   logger?: Logger;
@@ -379,6 +381,12 @@ function normalizeConnection(config: ConnectionConfig): unknown {
 }
 
 function validateConfig(config: Omit<WorkerConfig, "logger">): void {
+  if (
+    config.globalTaskTimeoutMs !== undefined &&
+    (!Number.isSafeInteger(config.globalTaskTimeoutMs) || config.globalTaskTimeoutMs < 1)
+  ) {
+    throw new Error("globalTaskTimeoutMs must be an integer from 1 to Number.MAX_SAFE_INTEGER");
+  }
   if (
     config.ackWaitMs !== undefined &&
     (!Number.isInteger(config.ackWaitMs) || config.ackWaitMs < 3)

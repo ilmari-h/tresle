@@ -7,3 +7,6 @@ target/
 *.node
 packages/worker/npm/
 packages/worker/native/
+
+# Local notes
+todo.md

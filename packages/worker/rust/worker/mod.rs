@@ -3,8 +3,8 @@ use crate::{
     config::WorkerConfig,
     error::{TaskError, WorkerError},
     logging::default_dispatch,
-    protocol::{self, IncomingTaskHeaders, RunTaskNode, TASKS_STREAM},
-    task::{ErasedTask, Project, RegistrationItem},
+    protocol::{self, IncomingTaskHeaders, RunTaskNode},
+    task::{Project, RegistrationItem, UntypedTask},
     workflow_registry::{NatsWorkflowRegistry, WorkflowDefinition},
 };
 use async_nats::jetstream::{
@@ -13,7 +13,6 @@ use async_nats::jetstream::{
     message::PublishMessage,
 };
 use bytes::Bytes;
-use futures_util::StreamExt;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -28,16 +27,17 @@ use tresle_results_store::{NatsResultsStore, ResultKey, ResultsStore, TaskOutcom
 
 use crate::nats::{connect, ensure_streams};
 
+mod heartbeat;
 mod history;
-mod presence;
+mod poller;
 mod reaper;
 mod run_plan;
+mod task_consumer;
 
+use heartbeat::WorkerHeartbeat;
 use history::{NatsHistoryStore, ResultReceipt, ResultStatus};
-use reaper::Reaper;
 use run_plan::RunPlan;
-
-const PULL_EXPIRES: Duration = Duration::from_secs(2);
+use task_consumer::TaskConsumer;
 
 pub struct Worker {
     config: WorkerConfig,
@@ -94,7 +94,7 @@ impl Worker {
 
         let stop = CancellationToken::new();
         let skip_check_in = self.skip_check_in;
-        let identity = presence::WorkerIdentity::new(self.sdk);
+        let identity = WorkerIdentity::new(self.sdk);
 
         // Connect, check the streams, and check in for all projects. No poller starts before all pass.
         let connected = futures_util::future::join_all(self.projects.into_iter().map(|project| {
@@ -130,7 +130,7 @@ impl Worker {
 
         // Register the workflows and create all consumers before any poller starts.
         let mut consumers = Vec::new();
-        let mut presences = Vec::new();
+        let mut worker_heartbeats = Vec::new();
         for (engine, project) in projects {
             let mut tasks = Vec::new();
             let mut workflows = Vec::new();
@@ -144,9 +144,12 @@ impl Worker {
                     }
                 }
             }
-            presences.push((
-                engine.clone(),
-                identity.record(&project.id, &tasks, &workflows),
+            worker_heartbeats.push(WorkerHeartbeat::new(
+                &engine,
+                &identity,
+                &project.id,
+                &tasks,
+                &workflows,
             ));
             let created = async {
                 register_workflows(&engine, &project.id, workflows).await?;
@@ -162,13 +165,12 @@ impl Worker {
             }
         }
 
-        let mut pollers: Vec<_> = consumers.into_iter().flat_map(spawn_pollers).collect();
-        // `pollers` also holds the presence writers, so `stop` waits until they delete their records.
-        pollers.extend(
-            presences
-                .into_iter()
-                .map(|(engine, record)| presence::spawn_writer(engine, record)),
-        );
+        let mut pollers: Vec<_> = consumers
+            .into_iter()
+            .flat_map(TaskConsumer::spawn)
+            .collect();
+        // `pollers` also holds the worker heartbeats, so `stop` waits until they delete their presence records.
+        pollers.extend(worker_heartbeats.into_iter().map(WorkerHeartbeat::spawn));
         info!("worker ready");
         Ok(RunningWorker {
             inner: Arc::new(RunningWorkerInner {
@@ -249,84 +251,37 @@ async fn register_workflows(
     Ok(())
 }
 
-/// The consumers of one task, ready for its pollers.
-struct TaskConsumers {
-    engine: Arc<Engine>,
-    project: ProjectId,
-    task: ErasedTask,
-    concurrency: usize,
-    name: String,
-    consumer: PullConsumer,
-    reaper: Reaper,
+/// The fields that all presence records of one worker share.
+struct WorkerIdentity {
+    worker_id: String,
+    sdk: &'static str,
+    host: Option<String>,
+    pid: u32,
+    started_at: String,
 }
 
-/// Creates or updates the consumer and the reaper consumer of each task.
+impl WorkerIdentity {
+    fn new(sdk: &'static str) -> Self {
+        Self {
+            worker_id: nanoid::nanoid!(),
+            sdk,
+            host: gethostname::gethostname().into_string().ok(),
+            pid: std::process::id(),
+            started_at: now(),
+        }
+    }
+}
+
 async fn create_consumers(
     engine: &Arc<Engine>,
     project: &ProjectId,
-    tasks: Vec<(ErasedTask, usize)>,
-) -> Result<Vec<TaskConsumers>, WorkerError> {
+    tasks: Vec<(UntypedTask, usize)>,
+) -> Result<Vec<TaskConsumer>, WorkerError> {
     let mut created = Vec::with_capacity(tasks.len());
     for (task, concurrency) in tasks {
-        let name = protocol::task_consumer(project, &task.id, task.version);
-        let consumer = upsert_consumer(
-            engine,
-            TASKS_STREAM,
-            &name,
-            Some(protocol::task_subject(project, &task.id, task.version)),
-            task.retry.max_attempts as i64,
-        )
-        .await?;
-        let reaper = Reaper::create(engine, project, &task, &name).await?;
-        info!(
-            "registered task {}/{}@v{} (concurrency {concurrency})",
-            project, task.id, task.version
-        );
-        created.push(TaskConsumers {
-            engine: engine.clone(),
-            project: project.clone(),
-            task,
-            concurrency,
-            name,
-            consumer,
-            reaper,
-        });
+        created.push(TaskConsumer::create(engine, project, task, concurrency).await?);
     }
     Ok(created)
-}
-
-/// Starts the reaper poller and `concurrency` task pollers. Each poller runs one message at a time.
-fn spawn_pollers(consumers: TaskConsumers) -> Vec<JoinHandle<()>> {
-    let TaskConsumers {
-        engine,
-        project,
-        task,
-        concurrency,
-        name,
-        consumer,
-        reaper,
-    } = consumers;
-    let mut pollers = vec![reaper.spawn()];
-    for _ in 0..concurrency {
-        let engine = engine.clone();
-        let project = project.clone();
-        let task = task.clone();
-        let consumer = consumer.clone();
-        let name = name.clone();
-        let log_dispatch = engine.log_dispatch.clone();
-        pollers.push(tokio::spawn(
-            async move {
-                run_poller(engine, name, consumer, move |engine, message| {
-                    let project = project.clone();
-                    let task = task.clone();
-                    async move { execute_task(engine, project, task, message).await }
-                })
-                .await;
-            }
-            .with_subscriber(log_dispatch),
-        ));
-    }
-    pollers
 }
 
 #[derive(Clone)]
@@ -338,7 +293,7 @@ struct RunningWorkerInner {
     engines: Vec<Arc<Engine>>,
     stop: CancellationToken,
     log_dispatch: Dispatch,
-    /// The task pollers, the reaper pollers, and the presence writers.
+    /// The task pollers, the reaper pollers, and the worker heartbeats.
     pollers: Mutex<Option<Vec<JoinHandle<()>>>>,
 }
 
@@ -475,74 +430,6 @@ async fn upsert_consumer(
             .await
             .map_err(WorkerError::nats)
     }
-}
-
-async fn run_poller<F, Fut>(engine: Arc<Engine>, name: String, consumer: PullConsumer, handle: F)
-where
-    F: Fn(Arc<Engine>, jetstream::Message) -> Fut + Send + Sync + 'static,
-    Fut: FutureResult,
-{
-    let mut failures = 0u32;
-    while !engine.stop.is_cancelled() {
-        let result = async {
-            let mut messages = consumer
-                .fetch()
-                .max_messages(1)
-                .expires(PULL_EXPIRES)
-                .messages()
-                .await
-                .map_err(WorkerError::nats)?;
-            match messages.next().await {
-                Some(Ok(message)) => Ok(Some(message)),
-                Some(Err(error)) => Err(WorkerError::nats(error)),
-                None => Ok(None),
-            }
-        }
-        .await;
-        let message = match result {
-            Ok(message) => {
-                failures = 0;
-                message
-            }
-            Err(error) => {
-                if engine.stop.is_cancelled() {
-                    return;
-                }
-                failures += 1;
-                let delay = engine.config.pull_backoff.delay(failures);
-                warn!(
-                    "pull from {name} failed ({failures} in a row), retrying in {}ms: {error}",
-                    delay.as_millis()
-                );
-                tokio::select! { _ = engine.stop.cancelled() => return, _ = tokio::time::sleep(delay) => {} }
-                continue;
-            }
-        };
-        let Some(message) = message else {
-            continue;
-        };
-        let subject = message.subject.to_string();
-        let sequence = message
-            .info()
-            .map(|info| info.stream_sequence)
-            .unwrap_or_default();
-        if let Err(error) = handle(engine.clone(), message).await_result().await {
-            error!("handler for {subject} seq {sequence} threw: {error}");
-        }
-    }
-}
-
-trait FutureResult: std::future::Future<Output = Result<(), WorkerError>> + Send + 'static {
-    fn await_result(self) -> Self
-    where
-        Self: Sized,
-    {
-        self
-    }
-}
-impl<T> FutureResult for T where
-    T: std::future::Future<Output = Result<(), WorkerError>> + Send + 'static
-{
 }
 
 #[derive(Deserialize)]
@@ -734,7 +621,7 @@ async fn load_predecessor_output(
 async fn execute_task(
     engine: Arc<Engine>,
     project: ProjectId,
-    task: ErasedTask,
+    task: UntypedTask,
     message: jetstream::Message,
 ) -> Result<(), WorkerError> {
     // Resolve the message into a standalone task or a validated workflow execution.
@@ -775,7 +662,7 @@ async fn execute_task(
 
 async fn run_task(
     engine: Arc<Engine>,
-    task: ErasedTask,
+    task: UntypedTask,
     message: jetstream::Message,
     execution: TaskExecution,
     attempt: u32,
@@ -795,6 +682,7 @@ async fn run_task(
     };
 
     // Keep the NATS lease alive during store reads and task execution.
+    // This is a background task, heartbeat is a handle.
     let heartbeat = MessageHeartbeat::start(
         message.clone(),
         Duration::from_millis(engine.config.ack_wait_ms / 3),
@@ -890,7 +778,7 @@ async fn run_task(
         return Ok(());
     }
 
-    // Record the attempt (task start) and build the context before task execution.
+    // Log and record the task start event
     match execution.workflow_id() {
         Some(workflow_id) => {
             info!("started (attempt {attempt}/{max_attempts}, workflow {workflow_id})")
@@ -905,6 +793,8 @@ async fn run_task(
         Some(input.clone()),
     )
     .await?;
+
+    // Build task context
     let task_cancel = engine.stop.child_token();
     let context = TaskContext {
         project_id: execution.project().clone(),
@@ -918,19 +808,19 @@ async fn run_task(
     let result_input = input.clone();
 
     // Start task execution.
-    // The erased handler validates input before it calls user task code.
+    // The task handler (untyped) validates input before it calls user task code.
     let started_at = Instant::now();
     let work = (task.handler)(input, context);
-    let result = if let Some(timeout_ms) = task.timeout_ms {
-        tokio::select! {
-            result = work => result,
-            _ = tokio::time::sleep(Duration::from_millis(timeout_ms)) => {
-                task_cancel.cancel();
-                Err(TaskError::named("TimeoutError", "The operation timed out", false))
-            }
+    let global_timeout_ms = engine.config.global_task_timeout_ms;
+    let timeout_ms = task.timeout_ms.map_or(global_timeout_ms, |task_timeout| {
+        task_timeout.min(global_timeout_ms)
+    });
+    let result = tokio::select! {
+        result = work => result,
+        _ = tokio::time::sleep(Duration::from_millis(timeout_ms)) => {
+            task_cancel.cancel();
+            Err(TaskError::named("TimeoutError", "The operation timed out", false))
         }
-    } else {
-        work.await
     };
 
     match result {
@@ -1242,7 +1132,7 @@ pub(crate) fn raw_task(
 ) -> crate::task::Registration {
     crate::task::Registration {
         item: RegistrationItem::Task {
-            task: ErasedTask {
+            task: UntypedTask {
                 id,
                 version,
                 retry,
