@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Starts NATS, the tresle server on port 3000, two workers, and a trigger loop.
+# Starts NATS, the tresle server on port 8765, two workers, and a trigger loop.
 # Stop everything with Ctrl-C.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -35,7 +35,7 @@ wait_for_port 4222
 ./target/debug/tresle-server keygen --out "$logs/server.key" >/dev/null
 { echo "signing_key = \"$logs/server.key\""; cat "$dir/server.toml"; } >"$logs/server.toml"
 ./target/debug/tresle-server "$logs/server.toml" >"$logs/server.log" 2>&1 &
-wait_for_port 3000
+wait_for_port 8765
 admin=$(./target/debug/tresle-server admin-token --config "$logs/server.toml")
 
 bun "$dir/worker.ts" reports,shop,billing >"$logs/worker-a.log" 2>&1 &
@@ -52,7 +52,7 @@ for project in reports shop billing; do
   token=$(./target/debug/tresle --token "$admin" token create "$project" --ttl 1d)
   echo
   echo "  # $project"
-  echo "  TRESLE_SERVER=http://localhost:3000 TRESLE_TOKEN=$token ./target/debug/tresle watch"
+  echo "  TRESLE_SERVER=http://localhost:8765 TRESLE_TOKEN=$token ./target/debug/tresle watch"
 done
 echo
 echo "Press Ctrl-C to stop everything."

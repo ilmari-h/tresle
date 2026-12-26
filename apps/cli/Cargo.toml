@@ -16,6 +16,14 @@ ratatui = "0.29.0"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 chrono = { workspace = true, features = ["clock"] }
+glob = "0.3"
+nix = { version = "0.30", default-features = false, features = ["fs", "signal"] }
+tokio-util.workspace = true
+toml = "1"
+tracing-subscriber = { workspace = true, features = ["fmt"] }
+tresle-server = { path = "../server" }
+tresle-worker = { path = "../../packages/worker" }
 arboard = { version = "3.7.0", default-features = false }
+rustyline = { version = "17", default-features = false }

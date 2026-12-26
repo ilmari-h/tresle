@@ -46,6 +46,9 @@ impl Show {
     }
 }
 
+/// Called for each frame.
+pub type Note = Box<dyn Fn() -> Line<'static> + Send>;
+
 /// The runs of the project, newest first, with a search and a status filter. Enter or `l` opens
 /// the [`RunView`] of the selected run.
 pub struct RunList {
@@ -56,10 +59,11 @@ pub struct RunList {
     search: String,
     /// True while the keys go into `search`.
     typing: bool,
+    note: Option<Note>,
 }
 
 impl RunList {
-    pub fn new(api: &Api, interval: Duration, limit: usize) -> Self {
+    pub fn new(api: &Api, interval: Duration, limit: usize, note: Option<Note>) -> Self {
         Self {
             api: api.clone(),
             interval,
@@ -67,6 +71,7 @@ impl RunList {
             show: Show::All,
             search: String::new(),
             typing: false,
+            note,
         }
     }
 
@@ -153,7 +158,9 @@ impl Tui for RunList {
     fn header(&self, runs: &Vec<RunSummary>) -> Vec<Line<'static>> {
         let visible = self.visible(runs);
         let column_names = runs::table(&visible, None).swap_remove(0);
-        vec![self.filter_line(), Line::default(), column_names]
+        let mut lines: Vec<_> = self.note.iter().map(|note| note()).collect();
+        lines.extend([self.filter_line(), Line::default(), column_names]);
+        lines
     }
 
     fn empty(&self) -> Line<'static> {

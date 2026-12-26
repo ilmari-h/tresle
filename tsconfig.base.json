@@ -16,7 +16,8 @@
       "@tresle/tasks": ["./packages/tasks/src/index.ts"],
       "@tresle/tasks/internal": ["./packages/tasks/src/internal.ts"],
       "@tresle/worker": ["./packages/worker/src/index.ts"],
-      "@tresle/worker/internal": ["./packages/worker/src/internal.ts"]
+      "@tresle/worker/internal": ["./packages/worker/src/internal.ts"],
+      "@tresle/worker/dev": ["./packages/worker/src/dev.ts"]
     }
   }
 }

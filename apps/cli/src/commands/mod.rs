@@ -2,6 +2,7 @@
 //! command that prints one time implements [`Cli`], and an interactive command shows
 //! [`crate::tui::Tui`] screens.
 
+pub mod dev;
 pub mod run;
 pub mod runs;
 pub mod tasks;

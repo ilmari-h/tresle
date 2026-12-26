@@ -263,7 +263,7 @@ new Worker({}, [
 `apps/server` holds the list of projects and the result store of each project. It serves the API and answers the worker check-ins. Start it with a config file:
 
 ```toml
-listen = "0.0.0.0:3000"
+listen = "0.0.0.0:8765"
 signing_key = "server.key"
 
 [[projects]]
@@ -320,7 +320,7 @@ let client = Client::connect_api("https://tresle.example", &token)?; // cargo fe
 
 ## CLI
 
-`apps/cli` builds the `tresle` command. It reads the API at `--server` or `TRESLE_SERVER` (default `http://localhost:3000`), with the token from `--token` or `TRESLE_TOKEN`.
+`apps/cli` builds the `tresle` command. It reads the API at `--server` or `TRESLE_SERVER` (default `http://localhost:8765`), with the token from `--token` or `TRESLE_TOKEN`.
 
 ```sh
 cargo run -p tresle-cli -- workers

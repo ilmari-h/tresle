@@ -10,6 +10,7 @@ use crate::{
 use anyhow::{Result, bail};
 use clap::Parser;
 use std::{io::IsTerminal, process::ExitCode, time::Duration};
+pub use views::run_list::Note;
 use views::{
     run_list::RunList,
     run_view::{Leave, RunView},
@@ -36,7 +37,7 @@ impl Command for Watch {
         match self.run_id {
             Some(run_id) => watch_run(context, &run_id, interval, terminal).await,
             None if terminal => {
-                RunList::new(&context.api, interval, self.limit).show(&mut Terminal::open().0)?;
+                watch_runs(&context.api, interval, self.limit, None)?;
                 Ok(ExitCode::SUCCESS)
             }
             None => bail!(
@@ -44,6 +45,17 @@ impl Command for Watch {
             ),
         }
     }
+}
+
+/// The list of all runs, until the user leaves it. `note` gives a line above the list.
+pub fn watch_runs(
+    api: &api::Api,
+    interval: Duration,
+    limit: usize,
+    note: Option<Note>,
+) -> Result<()> {
+    RunList::new(api, interval, limit, note).show(&mut Terminal::open().0)?;
+    Ok(())
 }
 
 /// The run screen until the run finishes, then the run on stdout. With no terminal, it polls with

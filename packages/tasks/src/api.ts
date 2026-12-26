@@ -8,7 +8,7 @@ import {
 import { assertValidId, idempotencyKey, validateInput } from "./task.ts";
 
 export interface ApiConnection {
-  /** The server base URL, for example `http://127.0.0.1:3000`. */
+  /** The server base URL, for example `http://127.0.0.1:8765`. */
   url: string;
   /** A project token from `POST /api/tokens`. */
   token: string;
