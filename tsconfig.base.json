@@ -11,6 +11,12 @@
     "verbatimModuleSyntax": true,
     "allowImportingTsExtensions": true,
     "skipLibCheck": true,
-    "noEmit": true
+    "noEmit": true,
+    "paths": {
+      "@tresle/tasks": ["./packages/tasks/src/index.ts"],
+      "@tresle/tasks/internal": ["./packages/tasks/src/internal.ts"],
+      "@tresle/worker": ["./packages/worker/src/index.ts"],
+      "@tresle/worker/internal": ["./packages/worker/src/internal.ts"]
+    }
   }
 }

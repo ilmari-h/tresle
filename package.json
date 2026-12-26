@@ -8,8 +8,10 @@
   ],
   "scripts": {
     "typecheck": "tsc -p .",
+    "build": "bun run --cwd packages/tasks build && bun run --cwd packages/worker build",
     "native:build": "bun run --cwd packages/worker build:native:debug",
     "test": "bun run native:build && bun test",
+    "test:packages": "scripts/test-packages/run.sh",
     "test:rust": "cargo test -p tresle-tasks -p tresle-worker --all-features",
     "test:stress": "cargo test -p tresle-worker --test stress -- --ignored --nocapture",
     "lint": "eslint . && prettier --check .",

@@ -13,6 +13,9 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
       - uses: dtolnay/rust-toolchain@stable
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
@@ -20,6 +23,7 @@ jobs:
       - run: cargo test -p tresle-worker --all-features
       - run: bun run native:build
       - run: bun test
+      - run: bun run test:packages
 
   native:
     strategy:
@@ -40,9 +44,9 @@ jobs:
         with:
           targets: ${{ matrix.target }}
       - run: bun install --frozen-lockfile
-      - run: bunx napi build --platform --release --features napi --target ${{ matrix.target }} --output-dir native
+      - run: bunx napi build --platform --release --features napi --target ${{ matrix.target }} --js index.cjs --output-dir native
         working-directory: packages/worker
-      - run: bun -e "require('./packages/worker/native/index.js')"
+      - run: bun -e "require('./packages/worker/native/index.cjs')"
       - uses: actions/upload-artifact@v4
         with:
           name: worker-${{ matrix.target }}

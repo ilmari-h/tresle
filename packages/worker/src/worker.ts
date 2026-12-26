@@ -292,7 +292,17 @@ export class Worker {
       nativeResultStore,
       this.#skipCheckIn,
     );
-    return { stop: () => running.stop() };
+    // The native callbacks do not keep the process alive. This timer does, until stop() ends.
+    const keepAlive = setInterval(() => {}, 2 ** 31 - 1);
+    return {
+      stop: async () => {
+        try {
+          await running.stop();
+        } finally {
+          clearInterval(keepAlive);
+        }
+      },
+    };
   }
 }
 
@@ -408,6 +418,6 @@ let loadedNative: NativeModule | undefined;
 function loadNative(): NativeModule {
   if (loadedNative) return loadedNative;
   const require = createRequire(import.meta.url);
-  loadedNative = require("../native/index.js") as NativeModule;
+  loadedNative = require("../native/index.cjs") as NativeModule;
   return loadedNative;
 }
