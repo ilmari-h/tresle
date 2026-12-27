@@ -306,9 +306,8 @@ To revoke all tokens of one project, set `tokens_valid_after` for that project. 
 | `GET /api/runs/{runId}/steps/{step}` | project | The stored result of one step |
 | `GET /api/workers` | project | Live workers, with their tasks, workflow versions, host, and uptime |
 | `GET /api/tasks` | project | One row for each task version: pending, in progress, and live workers |
+| `GET /ws` | project | A WebSocket that sends each new run event of the project |
 | `POST /api/tokens` | admin | Body `{ "project", "ttl" }`. Returns `{ "token", "expiresAt" }`. |
-
-A client can also trigger and read runs through the API instead of NATS:
 
 ```ts
 const client = await createClient({ api: { url: "https://tresle.example", token } });

@@ -1,16 +1,18 @@
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tresle_worker::{RunId, RunTaskNode, WorkflowId};
 
 /// One message of `TRESLE_HISTORY` without its payloads. `sequence` finds the full message.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
 pub(crate) struct HistoryEvent {
     /// The position in `TRESLE_HISTORY`.
+    #[serde(skip)]
     pub sequence: u64,
+    #[serde(flatten)]
     pub kind: HistoryEventKind,
 }
 
-/// Each `timestamp` is RFC 3339 UTC with milliseconds. The messages call it `at`.
-#[derive(Clone, Debug, Deserialize)]
+/// Each `timestamp` is RFC 3339 UTC with milliseconds. The messages in NATS call it `at`.
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(
     tag = "type",
     rename_all = "snake_case",
@@ -19,29 +21,29 @@ pub(crate) struct HistoryEvent {
 pub(crate) enum HistoryEventKind {
     WorkflowStarted {
         workflow_id: WorkflowId,
-        #[serde(rename = "at")]
+        #[serde(rename(deserialize = "at"))]
         timestamp: String,
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         parent_node_id: Option<String>,
     },
     WorkflowCompleted {
-        #[serde(rename = "at")]
+        #[serde(rename(deserialize = "at"))]
         timestamp: String,
     },
     WorkflowFailed {
-        #[serde(rename = "at")]
+        #[serde(rename(deserialize = "at"))]
         timestamp: String,
     },
     TaskStarted {
         node: RunTaskNode,
         attempt: u32,
-        #[serde(rename = "at")]
+        #[serde(rename(deserialize = "at"))]
         timestamp: String,
     },
     TaskRetrying {
         node: RunTaskNode,
         attempt: u32,
-        #[serde(rename = "at")]
+        #[serde(rename(deserialize = "at"))]
         timestamp: String,
     },
     /// The terminal receipt of a task. Its message has no `type` field.
@@ -49,17 +51,17 @@ pub(crate) enum HistoryEventKind {
     TaskFinished(Receipt),
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct Receipt {
     pub status: FinishedStatus,
     #[serde(default)]
     pub attempt: u32,
     pub node: RunTaskNode,
-    #[serde(rename = "at")]
+    #[serde(rename(deserialize = "at"))]
     pub timestamp: String,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum FinishedStatus {
     Completed,

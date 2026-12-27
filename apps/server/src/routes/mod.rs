@@ -5,6 +5,7 @@ mod list_tasks;
 mod list_workers;
 mod mint_token;
 mod trigger_run;
+mod ws;
 
 use crate::state::AppState;
 use axum::{
@@ -23,5 +24,6 @@ pub(crate) fn router(state: AppState) -> Router {
         )
         .route("/api/runs/{run_id}", get(get_run::handle))
         .route("/api/runs/{run_id}/steps/{step}", get(get_step::handle))
+        .route("/ws", get(ws::handle))
         .with_state(state)
 }

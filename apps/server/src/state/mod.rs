@@ -9,7 +9,7 @@ pub(crate) mod worker_presence;
 pub(crate) use project::Project;
 pub(crate) use tokens::MintError;
 
-use crate::{ServerError, auth::Keys};
+use crate::{ServerError, auth::Keys, websockets::WebSockets};
 use event_stitcher::{EventStitcher, RunUpdate};
 use history::ProjectHistory;
 use std::{collections::HashMap, sync::Arc, time::Duration};
@@ -35,6 +35,7 @@ pub(crate) struct AppState {
     pub projects: Projects,
     pub keys: Arc<Keys>,
     pub live: Arc<State>,
+    pub websockets: WebSockets,
 }
 
 impl AppState {
@@ -102,6 +103,11 @@ impl ProjectState {
         Ok(self.history.read().await)
     }
 
+    /// Gets each live event from now on.
+    pub(crate) fn subscribe(&self) -> broadcast::Receiver<RunUpdate> {
+        self.updates.subscribe()
+    }
+
     /// Waits until the state has the run, but not longer than `TRIGGER_WAIT`.
     pub(crate) async fn wait_for_run(&self, run_id: &RunId) {
         let _ = tokio::time::timeout(TRIGGER_WAIT, async {
@@ -115,7 +121,7 @@ impl ProjectState {
             {
                 return;
             }
-            let mut updates = self.updates.subscribe();
+            let mut updates = self.subscribe();
             while self.history.read().await.run(run_id).is_none() {
                 if let Err(broadcast::error::RecvError::Closed) = updates.recv().await {
                     return;

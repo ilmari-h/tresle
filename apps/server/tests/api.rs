@@ -1,8 +1,13 @@
+use futures_util::StreamExt;
 use serde_json::{Value, json};
 use std::time::{Duration, SystemTime};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
+};
+use tokio_tungstenite::{
+    MaybeTlsStream, WebSocketStream,
+    tungstenite::{Message, client::IntoClientRequest, protocol::frame::coding::CloseCode},
 };
 use tokio_util::sync::CancellationToken;
 use tresle_server::{
@@ -133,6 +138,15 @@ impl Fixture {
         body
     }
 
+    async fn websocket(&self, token: &str) -> WebSocketStream<MaybeTlsStream<TcpStream>> {
+        let mut request = format!("ws://{}/ws", self.address)
+            .into_client_request()
+            .unwrap();
+        let token = format!("Bearer {token}").parse().unwrap();
+        request.headers_mut().insert("Authorization", token);
+        tokio_tungstenite::connect_async(request).await.unwrap().0
+    }
+
     async fn completed_run(&self, run_id: &str) -> Value {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         loop {
@@ -209,7 +223,13 @@ async fn the_api_lists_the_live_workers_and_the_tasks_of_the_token() {
 #[tokio::test]
 async fn each_route_checks_the_token() {
     let f = Fixture::start(None).await;
-    for path in ["/api/workers", "/api/tasks", "/api/runs", "/api/runs/x"] {
+    for path in [
+        "/api/workers",
+        "/api/tasks",
+        "/api/runs",
+        "/api/runs/x",
+        "/ws",
+    ] {
         let (status, _) = f.call("GET", path, None, None).await;
         assert_eq!(status, 401, "GET {path} with no token");
         let (status, _) = f.call("GET", path, Some("a.b.c"), None).await;
@@ -410,4 +430,85 @@ async fn the_run_list_has_the_stored_runs_and_each_new_run() {
     client.close().await.unwrap();
     worker.stop().await.unwrap();
     restarted.stop().await;
+}
+
+async fn next_message(socket: &mut WebSocketStream<MaybeTlsStream<TcpStream>>) -> Message {
+    tokio::time::timeout(Duration::from_secs(5), socket.next())
+        .await
+        .expect("a message arrives")
+        .unwrap()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_websocket_gets_the_new_run_events_of_its_project() {
+    let f = Fixture::start(None).await;
+    let trigger = |input: i64| json!({ "task": { "id": Echo::ID, "version": Echo::VERSION }, "input": input });
+    let (_, old) = f
+        .call("POST", "/api/runs", Some(&f.token), Some(trigger(1)))
+        .await;
+
+    let mut socket = f.websocket(&f.token).await;
+    let (_, new) = f
+        .call("POST", "/api/runs", Some(&f.token), Some(trigger(2)))
+        .await;
+    let Message::Text(queued) = next_message(&mut socket).await else {
+        panic!("expected an event");
+    };
+    let queued: Value = serde_json::from_str(&queued).unwrap();
+    assert!(queued["timestamp"].is_string(), "{queued}");
+    assert_eq!(
+        queued,
+        json!({
+            "runId": new["runId"], "type": "run_queued", "taskId": Echo::ID,
+            "taskVersion": Echo::VERSION, "timestamp": queued["timestamp"]
+        })
+    );
+
+    let worker = f.worker(|project| project.task(Echo, (), 1)).await;
+    let mut events = Vec::new();
+    while events.len() < 4 {
+        if let Message::Text(text) = next_message(&mut socket).await {
+            let event: Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(event["node"]["taskId"], Echo::ID, "{event}");
+            events.push((event["runId"].clone(), event["type"].clone()));
+        }
+    }
+    for run in [&old, &new] {
+        let types: Vec<&Value> = events
+            .iter()
+            .filter(|(run_id, _)| *run_id == run["runId"])
+            .map(|(_, kind)| kind)
+            .collect();
+        assert_eq!(types, ["task_started", "task_finished"]);
+    }
+
+    worker.stop().await.unwrap();
+    f.stop.cancel();
+    let Message::Close(Some(frame)) = next_message(&mut socket).await else {
+        panic!("expected a close frame");
+    };
+    assert_eq!(frame.code, CloseCode::Away);
+    f.stop().await;
+}
+
+#[tokio::test]
+async fn a_websocket_closes_when_its_token_expires() {
+    let f = Fixture::start(None).await;
+    let body = json!({ "project": f.project, "ttl": "2s" });
+    let (status, minted) = f
+        .call("POST", "/api/tokens", Some(&f.admin), Some(body))
+        .await;
+    assert_eq!(status, 200, "{minted}");
+    let mut socket = f.websocket(minted["token"].as_str().unwrap()).await;
+    let Message::Close(Some(frame)) = next_message(&mut socket).await else {
+        panic!("expected a close frame");
+    };
+    assert_eq!(frame.code, CloseCode::Policy);
+
+    let (status, _) = f.call("GET", "/ws", Some(&f.admin), None).await;
+    assert_eq!(status, 403);
+    let (status, _) = f.call("GET", "/ws", Some(&f.token), None).await;
+    assert_eq!(status, 400, "not a WebSocket handshake");
+    f.stop().await;
 }

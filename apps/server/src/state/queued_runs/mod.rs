@@ -2,25 +2,30 @@ pub(crate) mod subscription;
 
 use async_nats::HeaderMap;
 use chrono::{DateTime, SecondsFormat, Utc};
+use serde::Serialize;
 use tresle_worker::{
     RunId, TaskId, WorkflowId,
     protocol::{self, IncomingTaskHeaders},
 };
 
 /// The first task message of a run in `TRESLE_TASKS`, without its input.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
+#[serde(tag = "type", rename = "run_queued")]
 pub(crate) struct QueuedRun {
+    #[serde(skip)]
     pub subject: String,
     /// RFC 3339 UTC with milliseconds.
     pub timestamp: String,
+    #[serde(flatten)]
     pub target: RunTarget,
 }
 
 /// What a trigger started.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
+#[serde(untagged, rename_all_fields = "camelCase")]
 pub(crate) enum RunTarget {
-    Workflow(WorkflowId),
-    Task { id: TaskId, version: u32 },
+    Workflow { workflow_id: WorkflowId },
+    Task { task_id: TaskId, task_version: u32 },
 }
 
 #[derive(Debug)]
@@ -34,8 +39,8 @@ pub(crate) enum QueueUpdate {
 impl RunTarget {
     pub(crate) fn id(&self) -> &str {
         match self {
-            Self::Workflow(id) => id.as_str(),
-            Self::Task { id, .. } => id.as_str(),
+            Self::Workflow { workflow_id } => workflow_id.as_str(),
+            Self::Task { task_id, .. } => task_id.as_str(),
         }
     }
 }
@@ -43,14 +48,20 @@ impl RunTarget {
 impl QueuedRun {
     /// `None` for a message of a later workflow step, or for a message with bad headers.
     fn parse(subject: &str, headers: &HeaderMap, time: DateTime<Utc>) -> Option<(RunId, Self)> {
-        let (_, id, version) = protocol::parse_task_subject(subject).ok()?;
+        let (_, task_id, task_version) = protocol::parse_task_subject(subject).ok()?;
         let (run_id, target) = match IncomingTaskHeaders::read(Some(headers)).ok()? {
-            IncomingTaskHeaders::Standalone { run_id } => (run_id, RunTarget::Task { id, version }),
+            IncomingTaskHeaders::Standalone { run_id } => (
+                run_id,
+                RunTarget::Task {
+                    task_id,
+                    task_version,
+                },
+            ),
             IncomingTaskHeaders::WorkflowStart {
                 run_id,
                 workflow_id,
                 ..
-            } => (run_id, RunTarget::Workflow(workflow_id)),
+            } => (run_id, RunTarget::Workflow { workflow_id }),
             IncomingTaskHeaders::WorkflowStep { .. } => return None,
         };
         let run = Self {

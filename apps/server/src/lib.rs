@@ -5,6 +5,7 @@ mod http;
 mod routes;
 mod runs;
 mod state;
+mod websockets;
 
 use state::{Project, Projects, State};
 
@@ -101,10 +102,12 @@ impl Server {
             state::spawn_updates(&mut updates, project.clone(), state, &stop);
         }
 
+        let websockets = websockets::WebSockets::new(stop.child_token());
         let router = routes::router(state::AppState {
             projects: self.projects.clone(),
             keys: self.keys.clone(),
             live,
+            websockets: websockets.clone(),
         });
         info!(
             "serving check-ins for {} projects, listening on {}",
@@ -124,6 +127,7 @@ impl Server {
             },
         };
         stop.cancel();
+        websockets.closed().await;
         while checkins.join_next().await.is_some() {}
         while updates.join_next().await.is_some() {}
         for project in self.projects.values() {

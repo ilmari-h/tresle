@@ -128,8 +128,11 @@ fn task_of(event: &RunEvent) -> Option<(&TaskId, u32)> {
     match event {
         RunEvent::History(event) => event.node().map(|node| (&node.task_id, node.task_version)),
         RunEvent::Queued(run) => match &run.target {
-            RunTarget::Task { id, version } => Some((id, *version)),
-            RunTarget::Workflow(_) => None,
+            RunTarget::Task {
+                task_id,
+                task_version,
+            } => Some((task_id, *task_version)),
+            RunTarget::Workflow { .. } => None,
         },
     }
 }
@@ -142,7 +145,7 @@ fn workflow_of(event: &RunEvent) -> Option<&WorkflowId> {
             ..
         }) => Some(workflow_id),
         RunEvent::Queued(run) => match &run.target {
-            RunTarget::Workflow(workflow_id) => Some(workflow_id),
+            RunTarget::Workflow { workflow_id } => Some(workflow_id),
             RunTarget::Task { .. } => None,
         },
         RunEvent::History(_) => None,
