@@ -6,7 +6,7 @@ mod routes;
 mod runs;
 mod state;
 
-use state::{Project, Projects};
+use state::{Project, Projects, State};
 
 use async_nats::jetstream;
 use std::{collections::HashMap, sync::Arc};
@@ -22,9 +22,9 @@ use tresle_worker::{ConnectionConfig, WorkerError};
 pub use runs::{
     RunDetail, RunListResponse, RunStatus, RunSummary, TaskStatus, TaskView, WorkflowView,
 };
-pub use state::project::{
-    tasks::{TaskListResponse, TaskQueueView},
-    workers::{WorkerListResponse, WorkerView},
+pub use state::{
+    task_registrations::queries::{TaskListResponse, TaskRegistration},
+    worker_presence::queries::{WorkerListResponse, WorkerView},
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -33,6 +33,8 @@ pub enum ServerError {
     Config(String),
     #[error("NATS error: {0}")]
     Nats(String),
+    #[error("the server still loads the run history")]
+    HistoryNotLoaded,
     #[error(transparent)]
     Worker(#[from] WorkerError),
     #[error(transparent)]
@@ -92,14 +94,17 @@ impl Server {
             checkins.spawn(responder.run(stop.child_token()));
         }
 
-        let mut refreshes = JoinSet::new();
-        for project in self.projects.values() {
-            refreshes.spawn(project.clone().refresh_runs(stop.child_token()));
+        let live = Arc::new(State::new(self.projects.keys()));
+        let mut updates = JoinSet::new();
+        for (id, project) in self.projects.iter() {
+            let state = live.project(id)?.clone();
+            state::spawn_updates(&mut updates, project.clone(), state, &stop);
         }
 
         let router = routes::router(state::AppState {
             projects: self.projects.clone(),
             keys: self.keys.clone(),
+            live,
         });
         info!(
             "serving check-ins for {} projects, listening on {}",
@@ -120,7 +125,7 @@ impl Server {
         };
         stop.cancel();
         while checkins.join_next().await.is_some() {}
-        while refreshes.join_next().await.is_some() {}
+        while updates.join_next().await.is_some() {}
         for project in self.projects.values() {
             let _ = project.client.drain().await;
         }

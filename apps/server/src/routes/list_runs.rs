@@ -1,7 +1,10 @@
-use crate::auth::Caller;
+use crate::{
+    auth::Caller,
+    state::{AppState, history::queries},
+};
 use axum::{
     Json,
-    extract::Query,
+    extract::{Query, State},
     response::{IntoResponse, Response},
 };
 use serde::Deserialize;
@@ -14,16 +17,18 @@ pub(crate) struct PageQuery {
     cursor: Option<String>,
 }
 
-/// `GET /api/runs`: one page of the cached run list.
+/// `GET /api/runs`: one page of the runs, newest first.
 pub(crate) async fn handle(
+    State(app): State<AppState>,
     caller: Caller,
     Query(query): Query<PageQuery>,
 ) -> Result<Response, Response> {
-    let project = caller.project()?;
+    let project_id = &caller.project()?.id;
     let limit = query
         .limit
         .and_then(|limit| limit.parse::<usize>().ok())
         .filter(|limit| *limit > 0)
         .map_or(MAX_PAGE_SIZE, |limit| limit.min(MAX_PAGE_SIZE));
-    Ok(Json(project.runs(limit, query.cursor.as_deref()).await?).into_response())
+    let runs = queries::list_runs(project_id, &app, limit, query.cursor.as_deref()).await?;
+    Ok(Json(runs).into_response())
 }

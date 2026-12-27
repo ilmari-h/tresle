@@ -58,6 +58,21 @@ impl Fixture {
             .close()
             .await
             .unwrap();
+        Self::serve(suffix, project, tokens_valid_after).await
+    }
+
+    /// Stops the server, then starts a new one for the same project.
+    async fn restart(self) -> Self {
+        let (suffix, project) = (self.suffix.clone(), self.project.clone());
+        self.stop().await;
+        Self::serve(suffix, project, None).await
+    }
+
+    async fn serve(
+        suffix: String,
+        project: ProjectId,
+        tokens_valid_after: Option<SystemTime>,
+    ) -> Self {
         let pem = Keys::generate_pem().unwrap();
         let minter = Keys::from_pem(&pem).unwrap();
         let mut builder = Server::builder()
@@ -116,6 +131,20 @@ impl Fixture {
         let (status, body) = self.call("GET", path, Some(&self.token), None).await;
         assert_eq!(status, 200, "GET {path}: {body}");
         body
+    }
+
+    async fn completed_run(&self, run_id: &str) -> Value {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            // 404 until the server gets a run that a client triggered directly in NATS.
+            let path = format!("/api/runs/{run_id}");
+            let (_, run) = self.call("GET", &path, Some(&self.token), None).await;
+            if run["status"] == "completed" {
+                return run;
+            }
+            assert!(tokio::time::Instant::now() < deadline, "{run}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 
     async fn worker(&self, register: impl FnOnce(Project) -> Project) -> RunningWorker {
@@ -275,7 +304,7 @@ async fn a_client_triggers_and_reads_a_run_through_the_api() {
         (record["status"].as_str(), &record["output"]),
         (Some("completed"), &json!(7))
     );
-    let full = f.get(&format!("/api/runs/{run_id}")).await;
+    let full = f.completed_run(&run_id).await;
     assert_eq!(full["tasks"][0]["output"], json!(7), "{full}");
     let light = f.get(&format!("/api/runs/{run_id}?outputs=false")).await;
     assert_eq!(
@@ -322,5 +351,63 @@ async fn a_run_with_no_worker_is_queued() {
         (Some("queued"), Some(Echo::ID), &json!(3)),
         "{run}"
     );
+    let listed = f.get("/api/runs").await;
+    assert_eq!(listed["runs"][0]["runId"], run_id, "{listed}");
+    assert_eq!(listed["runs"][0]["status"], "queued", "{listed}");
+
+    let f = f.restart().await;
+    let run = f.get(&format!("/api/runs/{run_id}")).await;
+    assert_eq!(run["status"], "queued", "{run}");
+    let worker = f.worker(|project| project.task(Echo, (), 1)).await;
+    f.completed_run(run_id).await;
+    worker.stop().await.unwrap();
     f.stop().await;
+}
+
+#[tokio::test]
+async fn the_run_list_has_the_stored_runs_and_each_new_run() {
+    let f = Fixture::start(None).await;
+    let workflow = Workflow::new(format!("flow-{}", f.suffix), Echo)
+        .unwrap()
+        .then(Echo);
+    let worker = f
+        .worker(|project| project.workflow(workflow.clone()).task(Echo, (), 1))
+        .await;
+    let client = Client::connect(f.project.clone(), connection())
+        .await
+        .unwrap();
+    let ids = |list: &Value| -> Vec<String> {
+        list["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|run| run["runId"].as_str().unwrap().to_owned())
+            .collect()
+    };
+
+    let first = client.trigger(&workflow, 1).await.unwrap().run_id;
+    let run = f.completed_run(&first).await;
+    assert_eq!(
+        (&run["input"], &run["tasks"][1]["output"], &run["total"]),
+        (&json!(1), &json!(1), &json!(2)),
+        "{run}"
+    );
+    assert_eq!(ids(&f.get("/api/runs").await), [first.as_str()]);
+
+    let second = client.trigger(&Echo, 2).await.unwrap().run_id;
+    f.completed_run(&second).await;
+    let page = f.get("/api/runs?limit=1").await;
+    assert_eq!(ids(&page), [second.as_str()]);
+    assert_eq!(page["runs"][0]["status"], "completed");
+    let cursor = page["nextCursor"].as_str().unwrap();
+    let last = f.get(&format!("/api/runs?limit=1&cursor={cursor}")).await;
+    assert_eq!(ids(&last), [first.as_str()]);
+
+    // A server that starts now gets both runs from the stored events.
+    let restarted = f.restart().await;
+    assert_eq!(ids(&restarted.get("/api/runs").await), [second, first]);
+
+    client.close().await.unwrap();
+    worker.stop().await.unwrap();
+    restarted.stop().await;
 }
