@@ -1,7 +1,7 @@
 use crate::{
     ServerError,
     http::error,
-    state::{AppState, Project},
+    state::{AppState, ProjectConnection},
 };
 use axum::{
     extract::FromRequestParts,
@@ -115,7 +115,11 @@ pub(crate) fn unix_now() -> u64 {
 /// The checked bearer token of a request. A missing, invalid, or expired token gives 401.
 pub(crate) enum Caller {
     Admin,
-    Project(Arc<Project>),
+    Project {
+        project: Arc<ProjectConnection>,
+        /// Unix seconds.
+        expires_at: u64,
+    },
 }
 
 impl FromRequestParts<AppState> for Caller {
@@ -139,15 +143,18 @@ impl FromRequestParts<AppState> for Caller {
                 "the token was minted before tokens_valid_after",
             ));
         }
-        Ok(Self::Project(project.clone()))
+        Ok(Self::Project {
+            project: project.clone(),
+            expires_at: claims.exp,
+        })
     }
 }
 
 impl Caller {
     /// The project of a project token. An admin token gives 403.
-    pub fn project(&self) -> Result<&Project, Response> {
+    pub fn project(&self) -> Result<&ProjectConnection, Response> {
         match self {
-            Self::Project(project) => Ok(project),
+            Self::Project { project, .. } => Ok(project),
             Self::Admin => Err(error(
                 StatusCode::FORBIDDEN,
                 "an admin token cannot read or trigger runs",
@@ -155,10 +162,22 @@ impl Caller {
         }
     }
 
+    /// The time until a project token expires. Zero for an admin token.
+    pub fn token_lifetime(&self) -> Duration {
+        match self {
+            Self::Admin => Duration::ZERO,
+            Self::Project { expires_at, .. } => {
+                Duration::from_secs(expires_at.saturating_sub(unix_now()))
+            }
+        }
+    }
+
     pub fn admin(&self) -> Result<(), Response> {
         match self {
             Self::Admin => Ok(()),
-            Self::Project(_) => Err(error(StatusCode::FORBIDDEN, "an admin token is necessary")),
+            Self::Project { .. } => {
+                Err(error(StatusCode::FORBIDDEN, "an admin token is necessary"))
+            }
         }
     }
 }

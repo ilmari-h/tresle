@@ -1,4 +1,5 @@
 mod config;
+mod events;
 mod nats;
 mod prompt;
 mod runtime;
@@ -6,8 +7,8 @@ mod sources;
 mod state;
 mod worker;
 
-use super::{Command, Context, watch};
-use crate::{api::Api, style};
+use super::{Command, Context};
+use crate::{api::Api, live::Live, style};
 use anyhow::{Context as _, Result, anyhow, bail};
 use clap::Parser;
 use config::Config;
@@ -24,9 +25,7 @@ use std::{
 };
 use tokio::{
     net::{TcpListener, TcpStream, lookup_host},
-    runtime::Handle,
     signal::unix::{SignalKind, signal},
-    sync::oneshot,
     task::JoinHandle,
     time::timeout,
 };
@@ -36,9 +35,8 @@ use tresle_worker::{ConnectionConfig, ProjectId, StreamMode};
 use worker::{Source, Spec, Supervisor};
 
 const KEY_TTL: Duration = Duration::from_secs(90 * 24 * 60 * 60);
-const RUN_LIMIT: usize = 1000;
 
-/// Starts NATS, the tresle server, and a worker on this computer, then shows the runs.
+/// Starts NATS, the tresle server, and a worker on this computer, then prints the run events.
 #[derive(Parser)]
 #[command(name = "dev")]
 pub struct Dev {
@@ -95,17 +93,13 @@ impl Command for Dev {
         let mut parts = Parts::default();
         let mut stopped = stop_signal()?;
         let result = tokio::select! {
-            result = self.serve(&path, interactive, &mut parts) => Some(result),
+            result = self.serve(&path, &mut parts) => Some(result),
             _ = &mut stopped => None,
         };
-        if parts.nats.is_some() && !screen_is_open() {
+        if parts.nats.is_some() {
             say("Stopping the worker, the server, and NATS.");
         }
         parts.stop().await;
-        // The screen draws until the process ends, so the restore comes last.
-        if screen_is_open() {
-            ratatui::restore();
-        }
         match result {
             Some(result) => result.map(|()| ExitCode::SUCCESS),
             None if interactive => Ok(ExitCode::from(130)),
@@ -128,27 +122,9 @@ fn stop_signal() -> Result<std::pin::Pin<Box<dyn Future<Output = ()>>>> {
     }))
 }
 
-fn screen_is_open() -> bool {
-    ratatui::crossterm::terminal::is_raw_mode_enabled().unwrap_or(false)
-}
-
 /// Does not panic if stderr is closed, for example after a SIGHUP.
 fn say(message: &str) {
     let _ = writeln!(std::io::stderr(), "{message}");
-}
-
-/// Runs `work` on its own thread. A thread that blocks on the terminal does not keep the process
-/// open, but `spawn_blocking` does.
-async fn on_thread<T: Send + 'static>(
-    work: impl FnOnce() -> Result<T> + Send + 'static,
-) -> Result<T> {
-    let (sender, receiver) = oneshot::channel();
-    let runtime = Handle::current();
-    std::thread::spawn(move || {
-        let _guard = runtime.enter();
-        let _ = sender.send(work());
-    });
-    receiver.await.context("the screen stopped")?
 }
 
 impl Dev {
@@ -180,7 +156,7 @@ impl Dev {
         Ok(Some(path))
     }
 
-    async fn serve(&self, path: &Path, interactive: bool, parts: &mut Parts) -> Result<()> {
+    async fn serve(&self, path: &Path, parts: &mut Parts) -> Result<()> {
         let mut config = Config::read(path)?;
         if let Some(port) = self.port {
             config.set_port(port)?;
@@ -253,6 +229,14 @@ impl Dev {
         parts.server = Some((stop, task));
         row("server", Line::raw(url.clone()));
 
+        // Before the worker starts, so that its first events are not lost.
+        let api = Api::new(&url, Some(api_key.clone()));
+        let live = Live::start(&api);
+        live.opened().await?;
+        let events = live.events();
+        // The server answers this after it read the old events. It sends only later ones.
+        api.raw("/api/runs?limit=1").await?;
+
         let log = state.path("worker.log");
         match source {
             Some(source) => {
@@ -278,41 +262,16 @@ impl Dev {
         let Some((_, server)) = &mut parts.server else {
             unreachable!("the server started above");
         };
-        let api = Api::new(&url, Some(api_key));
+        println!("Ready. Stop with Ctrl-C.\n");
         let status = parts.worker.as_ref().map(|worker| worker.status.clone());
-        let screen = async {
-            if !interactive {
-                println!("Ready. Stop with Ctrl-C.");
-                return std::future::pending().await;
-            }
-            println!("Press Enter to watch the runs, or Ctrl-C to stop.");
-            on_thread(move || {
-                std::io::stdin().read_line(&mut String::new())?;
-                let note: Option<watch::Note> =
-                    status.map(|status| Box::new(move || note(&status.borrow(), &log)) as _);
-                watch::watch_runs(&api, Duration::from_secs(1), RUN_LIMIT, note)
-            })
-            .await
-        };
         tokio::select! {
-            result = screen => result,
+            result = events::print(&api, &live, events, status) => result,
             result = server => {
                 result??;
                 Err(anyhow!("the server stopped"))
             }
         }
     }
-}
-
-/// The worker line above the run list.
-fn note(status: &worker::Status, log: &Path) -> Line<'static> {
-    let mut spans = vec![Span::styled(" worker ", style::dim())];
-    spans.extend(status.line().spans);
-    spans.push(Span::styled(
-        format!("   log {}", log.display()),
-        style::dim(),
-    ));
-    Line::from(spans)
 }
 
 fn row(name: &str, value: Line<'static>) {

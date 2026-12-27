@@ -1,10 +1,10 @@
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap, HashSet};
-use tresle_worker::{ErrorInfo, RunTaskNode, TaskOutcome, TaskResult};
+use std::collections::{BTreeMap, HashMap};
+use tresle_worker::{ErrorInfo, ProjectId, RunTaskNode, TaskOutcome, TaskResult};
 
-use crate::state::project::history::HistoryMessage;
+use crate::state::history::{FinishedStatus, HistoryEvent, HistoryEventKind, Run, is_standalone};
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -99,410 +99,190 @@ pub struct RunListResponse {
     pub next_cursor: Option<String>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
-#[serde(
-    tag = "type",
-    rename_all = "snake_case",
-    rename_all_fields = "camelCase"
-)]
-pub(crate) enum Event {
-    TaskStarted {
-        node: RunTaskNode,
-        attempt: u32,
-        at: String,
-        #[serde(default)]
-        input: Option<Value>,
-    },
-    TaskRetrying {
-        node: RunTaskNode,
-        attempt: u32,
-        at: String,
-    },
-    WorkflowStarted {
-        workflow_id: String,
-        at: String,
-        #[serde(default)]
-        input: Option<Value>,
-        #[serde(default)]
-        parent_node_id: Option<String>,
-    },
-    WorkflowCompleted {
-        at: String,
-    },
-    WorkflowFailed {
-        at: String,
-    },
+/// The parts of a run that the server reads for each request. The keys are node IDs.
+#[derive(Default)]
+pub(crate) struct Payloads {
+    pub run_input: Option<Value>,
+    pub task_inputs: HashMap<String, Value>,
+    pub results: HashMap<String, TaskResult>,
 }
 
-impl Event {
-    fn at(&self) -> &str {
-        match self {
-            Self::TaskStarted { at, .. }
-            | Self::TaskRetrying { at, .. }
-            | Self::WorkflowStarted { at, .. }
-            | Self::WorkflowCompleted { at }
-            | Self::WorkflowFailed { at } => at,
-        }
+/// The place of a run in the run list. A later start comes first.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(crate) struct RunPosition<'a> {
+    started_at: &'a str,
+    run_id: &'a str,
+}
+
+impl<'a> RunPosition<'a> {
+    pub(crate) fn new(started_at: &'a str, run_id: &'a str) -> Self {
+        Self { started_at, run_id }
+    }
+
+    fn cursor(self) -> String {
+        URL_SAFE_NO_PAD.encode(format!("{} {}", self.started_at, self.run_id))
     }
 }
 
-/// A terminal receipt in `TRESLE_HISTORY`. It has no input and no output.
-#[derive(Debug, Deserialize)]
-pub(crate) struct Receipt {
-    pub status: TaskStatus,
-    #[serde(default)]
-    attempt: u32,
-    node: Option<RunTaskNode>,
-    at: String,
+/// The `limit` items after `cursor`, and the cursor of the next page. The cursor is `None` on the
+/// last page. `listed` has the newest run first.
+pub(crate) fn page_of<'a, T>(
+    listed: &'a [(RunPosition, T)],
+    limit: usize,
+    cursor: Option<&str>,
+) -> (&'a [(RunPosition<'a>, T)], Option<String>) {
+    let cursor = cursor.and_then(decode_cursor);
+    let after = cursor.as_deref().and_then(|text| text.split_once(' '));
+    let start = after.map_or(0, |(started_at, run_id)| {
+        let last = RunPosition::new(started_at, run_id);
+        listed.partition_point(|(position, _)| *position >= last)
+    });
+    let end = start.saturating_add(limit).min(listed.len());
+    let page = &listed[start..end];
+    let next = page
+        .last()
+        .filter(|_| end < listed.len())
+        .map(|(position, _)| position.cursor());
+    (page, next)
 }
 
-pub(crate) enum RunMessage {
-    Event(Event),
-    Result(TaskResult),
-    /// A task result with no input, output, and error.
-    Receipt(Receipt),
-}
-
-impl RunMessage {
-    fn at(&self) -> &str {
-        match self {
-            Self::Event(event) => event.at(),
-            Self::Result(result) => &result.at,
-            Self::Receipt(receipt) => &receipt.at,
-        }
-    }
-}
-
-pub(crate) fn is_event(value: &Value) -> bool {
-    value.get("type").is_some()
-}
-
-pub(crate) fn parse_event(value: Value) -> Option<Event> {
-    serde_json::from_value(value).ok()
-}
-
-pub(crate) fn parse_receipt(value: Value) -> Option<Receipt> {
-    serde_json::from_value(value).ok()
-}
-
-/// One summary for each run, newest first. For a task triggered on its own, `workflow_id` is the
-/// task ID.
-pub(crate) fn run_list(messages: Vec<HistoryMessage>) -> Vec<RunSummary> {
-    // All maps use the key `(project, run)`.
-    let mut runs = HashMap::<(String, String), RunSummary>::new();
-    let mut statuses = HashMap::<(String, String), BTreeMap<String, TaskStatus>>::new();
-    let mut standalone = HashSet::<(String, String)>::new();
-    let mut standalone_finished = HashMap::<(String, String), String>::new();
-
-    for message in messages {
-        let key = (message.project_id.clone(), message.run_id.clone());
-        if !is_event(&message.value) {
-            if let Ok(Receipt {
-                status,
-                node: Some(node),
-                at,
-                ..
-            }) = serde_json::from_value(message.value)
-            {
-                if is_standalone(&node) {
-                    standalone_finished.insert(key.clone(), at);
-                }
-                statuses
-                    .entry(key)
-                    .or_default()
-                    .insert(node.node_id, status);
-            }
-            continue;
-        }
-        match parse_event(message.value) {
-            Some(Event::WorkflowStarted {
-                workflow_id, at, ..
-            }) => {
-                runs.insert(
-                    key,
-                    RunSummary {
-                        project_id: message.project_id,
-                        run_id: message.run_id,
-                        workflow_id,
-                        status: RunStatus::Running,
-                        started_at: at,
-                        finished_at: None,
-                        completed: 0,
-                        failed: 0,
-                        total: 0,
-                    },
-                );
-            }
-            Some(event @ (Event::WorkflowCompleted { .. } | Event::WorkflowFailed { .. })) => {
-                if let Some(summary) = runs.get_mut(&key) {
-                    summary.status = match event {
-                        Event::WorkflowCompleted { .. } => RunStatus::Completed,
-                        _ => RunStatus::Failed,
-                    };
-                    summary.finished_at = Some(event.at().to_owned());
-                }
-            }
-            // The receipt comes after the task events, so an event does not replace a receipt.
-            Some(Event::TaskStarted { node, at, .. }) if is_standalone(&node) => {
-                standalone.insert(key.clone());
-                runs.entry(key.clone()).or_insert_with(|| RunSummary {
-                    project_id: message.project_id,
-                    run_id: message.run_id,
-                    workflow_id: node.task_id.to_string(),
-                    status: RunStatus::Running,
-                    started_at: at,
-                    finished_at: None,
-                    completed: 0,
-                    failed: 0,
-                    total: 0,
-                });
-                statuses
-                    .entry(key)
-                    .or_default()
-                    .entry(node.node_id)
-                    .or_insert(TaskStatus::Running);
-            }
-            Some(Event::TaskStarted { node, .. } | Event::TaskRetrying { node, .. }) => {
-                statuses
-                    .entry(key)
-                    .or_default()
-                    .entry(node.node_id)
-                    .or_insert(TaskStatus::Running);
-            }
-            None => {}
-        }
-    }
-
-    let mut list: Vec<RunSummary> = runs
-        .into_iter()
-        .map(|(key, mut run)| {
-            let run_statuses = statuses.remove(&key).unwrap_or_default();
-            run.completed = count(run_statuses.values(), TaskStatus::Completed);
-            run.failed = count(run_statuses.values(), TaskStatus::Failed);
-            run.total = run_statuses.len();
-            if let Some(at) = standalone_finished
-                .remove(&key)
-                .filter(|_| standalone.contains(&key))
-            {
-                run.status = if run.failed > 0 {
-                    RunStatus::Failed
-                } else {
-                    RunStatus::Completed
-                };
-                run.finished_at = Some(at);
-            }
-            run
-        })
-        .collect();
-    list.sort_by(|a, b| b.started_at.cmp(&a.started_at));
-    list
-}
-
-fn is_standalone(node: &RunTaskNode) -> bool {
-    node.workflow_version.is_none() && node.workflow_path.is_empty()
-}
-
-fn count<'a>(statuses: impl Iterator<Item = &'a TaskStatus>, wanted: TaskStatus) -> usize {
-    statuses.filter(|status| **status == wanted).count()
-}
-
-/// `limit` runs from the position in `cursor`. `next_cursor` is `None` on the last page.
-pub fn page_of(runs: &[RunSummary], limit: usize, cursor: Option<&str>) -> RunListResponse {
-    let offset = cursor.map_or(0, decode_cursor).min(runs.len());
-    let page = runs[offset..]
-        .iter()
-        .take(limit)
-        .cloned()
-        .collect::<Vec<_>>();
-    let next = offset + page.len();
-    RunListResponse {
-        runs: page,
-        next_cursor: (next < runs.len()).then(|| URL_SAFE_NO_PAD.encode(next.to_string())),
-    }
-}
-
-/// A bad cursor gives position 0.
-fn decode_cursor(cursor: &str) -> usize {
+/// `None` for a bad cursor.
+fn decode_cursor(cursor: &str) -> Option<String> {
     URL_SAFE_NO_PAD
         .decode(cursor.trim_end_matches('='))
         .ok()
         .and_then(|bytes| String::from_utf8(bytes).ok())
-        .and_then(|text| text.parse().ok())
-        .unwrap_or(0)
 }
 
-/// Builds the run, its tasks, and its workflows from the messages of one run, oldest first.
-/// `messages` must not be empty.
+/// The start of the run, or the trigger time of a queued run. `None` if both events expired.
+pub(crate) fn started_at(run: Run<'_>) -> Option<&str> {
+    run.history()
+        .find(|event| match &event.kind {
+            HistoryEventKind::WorkflowStarted { .. } => true,
+            HistoryEventKind::TaskStarted { node, .. } => is_standalone(node),
+            _ => false,
+        })
+        .map(HistoryEvent::timestamp)
+        .or_else(|| run.queued().map(|queued| queued.timestamp.as_str()))
+}
+
+pub(crate) fn summary_of(project_id: &ProjectId, run: Run) -> RunSummary {
+    summarize(project_id, run, &tasks_of(run))
+}
+
 pub(crate) fn build_run_detail(
-    project_id: &str,
-    run_id: &str,
-    messages: &[RunMessage],
+    project_id: &ProjectId,
+    run: Run,
+    mut payloads: Payloads,
 ) -> RunDetail {
-    let tasks = tasks_of(messages);
-    let events = messages.iter().filter_map(|message| match message {
-        RunMessage::Event(event) => Some(event),
-        RunMessage::Result(_) | RunMessage::Receipt(_) => None,
-    });
-    let mut started = None;
-    let mut ended = None;
-    for event in events {
-        match event {
-            Event::WorkflowStarted { .. } if started.is_none() => started = Some(event),
-            Event::WorkflowCompleted { .. } | Event::WorkflowFailed { .. } if ended.is_none() => {
-                ended = Some(event)
+    let mut tasks = tasks_of(run);
+    let summary = summarize(project_id, run, &tasks);
+    for task in &mut tasks {
+        match payloads.results.remove(&task.node_id) {
+            Some(result) => {
+                task.input = Some(result.input).filter(|input| !input.is_null());
+                match result.outcome {
+                    TaskOutcome::Completed { output } => task.output = Some(output),
+                    TaskOutcome::Failed { error } => task.error = Some(error),
+                }
             }
-            _ => {}
+            None => task.input = payloads.task_inputs.remove(&task.node_id),
         }
     }
-    let (workflow_id, started_at, input, parent_node_id) = match started {
-        Some(Event::WorkflowStarted {
-            workflow_id,
-            at,
-            input,
-            parent_node_id,
-        }) => (
-            Some(workflow_id.clone()),
-            Some(at.clone()),
-            input.clone(),
-            parent_node_id.clone(),
-        ),
-        _ => (None, None, None, None),
-    };
-
-    // A task triggered on its own has no workflow_started event.
-    let standalone = if started.is_none() {
-        tasks.first()
-    } else {
-        None
-    };
-    let workflow_id = workflow_id
-        .or_else(|| standalone.map(|task| task.task_id.clone()))
-        .unwrap_or_else(|| "task".into());
-    let status = match ended {
-        Some(Event::WorkflowCompleted { .. }) => RunStatus::Completed,
-        Some(_) => RunStatus::Failed,
-        None => match standalone.map(|task| task.status) {
-            Some(TaskStatus::Completed) => RunStatus::Completed,
-            Some(TaskStatus::Failed) => RunStatus::Failed,
-            _ => RunStatus::Running,
-        },
-    };
-    let finished_at = match ended {
-        Some(event) => Some(event.at().to_owned()),
-        None if status != RunStatus::Running => {
-            standalone.and_then(|task| task.finished_at.clone())
-        }
-        None => None,
-    };
-    let workflows = workflows_of(&workflow_id, parent_node_id, &tasks);
+    let parent_node_id = run.history().find_map(|event| match &event.kind {
+        HistoryEventKind::WorkflowStarted { parent_node_id, .. } => parent_node_id.clone(),
+        _ => None,
+    });
     RunDetail {
-        summary: RunSummary {
-            project_id: project_id.to_owned(),
-            run_id: run_id.to_owned(),
-            workflow_id,
-            status,
-            started_at: started_at.unwrap_or_else(|| messages[0].at().to_owned()),
-            finished_at,
-            completed: tasks
-                .iter()
-                .filter(|task| task.status == TaskStatus::Completed)
-                .count(),
-            failed: tasks
-                .iter()
-                .filter(|task| task.status == TaskStatus::Failed)
-                .count(),
-            total: tasks.len(),
+        workflows: match summary.status {
+            RunStatus::Queued => Vec::new(),
+            _ => workflows_of(&summary.workflow_id, parent_node_id, &tasks),
         },
-        input,
+        summary,
+        input: payloads.run_input,
         tasks,
-        workflows,
         duration_ms: None,
     }
 }
 
-/// The current state of each task in the run, in step order.
-fn tasks_of(messages: &[RunMessage]) -> Vec<TaskView> {
-    let mut tasks = HashMap::<String, TaskView>::new();
-    for message in messages {
-        match message {
-            RunMessage::Result(result) => {
-                if let Some(node) = &result.node {
-                    let previous = tasks.remove(&node.node_id);
-                    tasks.insert(node.node_id.clone(), after_result(result, node, previous));
-                }
-            }
-            RunMessage::Receipt(Receipt {
-                status,
-                attempt,
-                node: Some(node),
-                at,
-            }) => {
-                let previous = tasks.remove(&node.node_id);
-                let view = TaskView {
-                    status: *status,
-                    attempt: *attempt,
-                    started_at: previous.as_ref().and_then(|task| task.started_at.clone()),
-                    finished_at: Some(at.clone()),
-                    input: previous.and_then(|task| task.input),
-                    ..view_of(node)
-                };
-                tasks.insert(node.node_id.clone(), view);
-            }
-            RunMessage::Receipt(_) => {}
-            RunMessage::Event(Event::TaskStarted {
-                node,
-                attempt,
-                at,
-                input,
-            }) => {
-                let view = TaskView {
-                    status: TaskStatus::Running,
-                    attempt: *attempt,
-                    started_at: Some(at.clone()),
-                    input: input.clone(),
-                    ..view_of(node)
-                };
-                tasks.insert(node.node_id.clone(), view);
-            }
-            RunMessage::Event(Event::TaskRetrying { node, attempt, .. }) => {
-                let previous = tasks.remove(&node.node_id);
-                let view = TaskView {
-                    status: TaskStatus::Retrying,
-                    attempt: *attempt,
-                    started_at: previous.as_ref().and_then(|task| task.started_at.clone()),
-                    input: previous.and_then(|task| task.input),
-                    ..view_of(node)
-                };
-                tasks.insert(node.node_id.clone(), view);
-            }
-            RunMessage::Event(_) => {}
-        }
+/// For a task triggered on its own, `workflow_id` is the task ID.
+fn summarize(project_id: &ProjectId, run: Run, tasks: &[TaskView]) -> RunSummary {
+    let workflow_id = run.history().find_map(|event| match &event.kind {
+        HistoryEventKind::WorkflowStarted { workflow_id, .. } => Some(workflow_id.to_string()),
+        _ => None,
+    });
+    let end = run.history().find_map(|event| {
+        let status = match event.run_end()? {
+            FinishedStatus::Completed => RunStatus::Completed,
+            FinishedStatus::Failed => RunStatus::Failed,
+        };
+        Some((status, event.timestamp().to_owned()))
+    });
+    let first = run.history().next();
+    let (status, finished_at) = match end {
+        Some((status, finished_at)) => (status, Some(finished_at)),
+        None if first.is_none() => (RunStatus::Queued, None),
+        None => (RunStatus::Running, None),
+    };
+    RunSummary {
+        project_id: project_id.to_string(),
+        run_id: run.id.to_string(),
+        workflow_id: workflow_id
+            .or_else(|| run.queued().map(|queued| queued.target.id().to_owned()))
+            .or_else(|| tasks.first().map(|task| task.task_id.clone()))
+            .unwrap_or_else(|| "task".into()),
+        status,
+        started_at: started_at(run)
+            .or_else(|| first.map(HistoryEvent::timestamp))
+            .unwrap_or_default()
+            .to_owned(),
+        finished_at,
+        completed: count(tasks, TaskStatus::Completed),
+        failed: count(tasks, TaskStatus::Failed),
+        total: tasks.len(),
     }
-    let mut tasks: Vec<TaskView> = tasks.into_values().collect();
-    tasks.sort_by_key(step_of);
-    tasks
 }
 
-fn after_result(result: &TaskResult, node: &RunTaskNode, previous: Option<TaskView>) -> TaskView {
-    let (status, output, error) = match &result.outcome {
-        TaskOutcome::Completed { output } => (TaskStatus::Completed, Some(output.clone()), None),
-        TaskOutcome::Failed { error } => (TaskStatus::Failed, None, Some(error.clone())),
-    };
-    let input = if result.input.is_null() {
-        previous.as_ref().and_then(|task| task.input.clone())
-    } else {
-        Some(result.input.clone())
-    };
-    TaskView {
-        status,
-        attempt: result.attempt,
-        started_at: previous.and_then(|task| task.started_at),
-        finished_at: Some(result.at.clone()),
-        input,
-        output,
-        error,
-        ..view_of(node)
+fn count(tasks: &[TaskView], wanted: TaskStatus) -> usize {
+    tasks.iter().filter(|task| task.status == wanted).count()
+}
+
+/// The current state of each task in the run, in step order, with no payloads.
+fn tasks_of(run: Run) -> Vec<TaskView> {
+    let mut tasks = BTreeMap::<u32, TaskView>::new();
+    for event in run.history() {
+        let Some(node) = event.node() else {
+            continue;
+        };
+        let task = tasks.entry(node.step).or_insert_with(|| view_of(node));
+        // A worker can start a finished task again. The task stays finished.
+        if task.finished_at.is_some() {
+            continue;
+        }
+        match &event.kind {
+            HistoryEventKind::TaskStarted {
+                attempt, timestamp, ..
+            } => {
+                task.status = TaskStatus::Running;
+                task.attempt = *attempt;
+                task.started_at = Some(timestamp.clone());
+            }
+            HistoryEventKind::TaskRetrying { attempt, .. } => {
+                task.status = TaskStatus::Retrying;
+                task.attempt = *attempt;
+            }
+            HistoryEventKind::TaskFinished(receipt) => {
+                task.status = match receipt.status {
+                    FinishedStatus::Completed => TaskStatus::Completed,
+                    FinishedStatus::Failed => TaskStatus::Failed,
+                };
+                task.attempt = receipt.attempt;
+                task.finished_at = Some(receipt.timestamp.clone());
+            }
+            _ => {}
+        }
     }
+    tasks.into_values().collect()
 }
 
 /// The fields that name a task and its place in the graph.
@@ -521,15 +301,6 @@ fn view_of(node: &RunTaskNode) -> TaskView {
         error: None,
         duration_ms: None,
     }
-}
-
-/// A node ID has the form `<runId>:<step>`.
-fn step_of(task: &TaskView) -> u64 {
-    task.node_id
-        .rsplit(':')
-        .next()
-        .and_then(|step| step.parse().ok())
-        .unwrap_or(u64::MAX)
 }
 
 /// One entry for each workflow in the run, nested workflows included.
@@ -620,7 +391,9 @@ pub(crate) fn now_ms() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::event_stitcher::RunEvent;
     use serde_json::json;
+    use tresle_worker::RunId;
 
     fn running() -> RunDetail {
         RunDetail {
@@ -692,35 +465,67 @@ mod tests {
         .unwrap()
     }
 
+    /// Subject key (`event` or an execution ID) and payload of each history message.
+    fn events(messages: &[(&str, Value)]) -> Vec<RunEvent> {
+        messages
+            .iter()
+            .zip(1..)
+            .map(|((key, value), sequence)| {
+                let subject = format!("tresle.history.test.run-1.{key}");
+                let payload = value.to_string();
+                let (_, event) =
+                    HistoryEvent::parse(&subject, sequence, payload.as_bytes()).unwrap();
+                RunEvent::History(event)
+            })
+            .collect()
+    }
+
+    fn detail(events: &[RunEvent], payloads: Payloads) -> RunDetail {
+        let id = RunId::try_from("run-1").unwrap();
+        let project = ProjectId::try_from("test").unwrap();
+        build_run_detail(&project, Run { id: &id, events }, payloads)
+    }
+
     #[test]
     fn a_directly_triggered_task_is_a_completed_run() {
         let started_at = "2026-01-01T00:00:00.250Z";
         let finished_at = "2026-01-01T00:00:01.750Z";
-        let messages = [
-            RunMessage::Event(
-                parse_event(json!({
-                    "eventId": "run-1:0:1:task_started", "runId": "run-1", "type": "task_started",
-                    "node": node(), "attempt": 1, "input": { "value": 1 }, "at": started_at
-                }))
-                .unwrap(),
+        let events = events(&[
+            (
+                "event",
+                json!({ "type": "task_started", "node": node(), "attempt": 1, "at": started_at }),
             ),
-            RunMessage::Result(TaskResult {
-                input: Value::Null,
-                outcome: TaskOutcome::Completed {
-                    output: json!({ "value": 2 }),
-                },
-                attempt: 1,
-                at: finished_at.into(),
-                node: Some(node()),
-            }),
-        ];
-        let run = add_duration(build_run_detail("test", "run-1", &messages), now_ms());
+            (
+                "0",
+                json!({ "status": "completed", "node": node(), "attempt": 2, "at": finished_at }),
+            ),
+            (
+                "event",
+                json!({ "type": "task_started", "node": node(), "attempt": 3, "at": finished_at }),
+            ),
+        ]);
+        let result = TaskResult {
+            input: json!({ "value": 1 }),
+            outcome: TaskOutcome::Completed {
+                output: json!({ "value": 2 }),
+            },
+            attempt: 2,
+            at: finished_at.into(),
+            node: Some(node()),
+        };
+        let payloads = Payloads {
+            results: HashMap::from([(node().node_id, result)]),
+            ..Default::default()
+        };
+        let run = add_duration(detail(&events, payloads), now_ms());
 
         assert_eq!(run.summary.workflow_id, "example-task");
         assert_eq!(run.summary.status, RunStatus::Completed);
         assert_eq!(run.summary.started_at, started_at);
         assert_eq!(run.summary.finished_at.as_deref(), Some(finished_at));
+        assert_eq!((run.summary.completed, run.summary.total), (1, 1));
         assert_eq!(run.duration_ms, Some(1_500));
+        assert_eq!(run.tasks[0].attempt, 2);
         assert_eq!(run.tasks[0].input, Some(json!({ "value": 1 })));
         assert_eq!(run.tasks[0].output, Some(json!({ "value": 2 })));
     }
@@ -728,42 +533,28 @@ mod tests {
     #[test]
     fn a_nested_workflow_gets_its_own_entry_and_status() {
         let step = |step: u32, path: Value| {
-            serde_json::from_value::<RunTaskNode>(json!({
+            json!({
                 "nodeId": format!("run-1:{step}"), "step": step, "taskId": "t",
                 "taskVersion": 1, "workflowPath": path
-            }))
-            .unwrap()
-        };
-        let completed = |node: RunTaskNode| {
-            RunMessage::Result(TaskResult {
-                input: json!(1),
-                outcome: TaskOutcome::Completed { output: json!(2) },
-                attempt: 1,
-                at: "2026-01-01T00:00:01.000Z".into(),
-                node: Some(node),
             })
         };
-        let messages = [
-            RunMessage::Event(
-                parse_event(json!({
-                    "type": "workflow_started", "workflowId": "root", "input": 1,
-                    "at": "2026-01-01T00:00:00.000Z"
-                }))
-                .unwrap(),
+        let events = events(&[
+            (
+                "event",
+                json!({ "type": "workflow_started", "workflowId": "root", "at": "2026-01-01T00:00:00.000Z" }),
             ),
-            completed(step(0, json!(["root"]))),
-            RunMessage::Event(
-                parse_event(json!({
-                    "type": "task_started", "node": step(1, json!(["root", "inner"])),
-                    "attempt": 1, "input": 2, "at": "2026-01-01T00:00:02.000Z"
-                }))
-                .unwrap(),
+            (
+                "0",
+                json!({ "status": "completed", "attempt": 1, "node": step(0, json!(["root"])), "at": "2026-01-01T00:00:01.000Z" }),
             ),
-        ];
-        let run = build_run_detail("test", "run-1", &messages);
+            (
+                "event",
+                json!({ "type": "task_started", "attempt": 1, "node": step(1, json!(["root", "inner"])), "at": "2026-01-01T00:00:02.000Z" }),
+            ),
+        ]);
+        let run = detail(&events, Payloads::default());
 
         assert_eq!(run.summary.status, RunStatus::Running);
-        assert_eq!(run.input, Some(json!(1)));
         let statuses: Vec<(&str, RunStatus)> = run
             .workflows
             .iter()
@@ -779,114 +570,19 @@ mod tests {
     }
 
     #[test]
-    fn the_run_list_counts_the_tasks_of_each_run() {
-        let message = |run: &str, execution: Option<&str>, value: Value| HistoryMessage {
-            project_id: "test".into(),
-            run_id: run.into(),
-            execution_id: execution.map(Into::into),
-            value,
-        };
-        let messages = vec![
-            message(
-                "solo",
-                None,
-                json!({ "type": "task_started", "node": node(), "attempt": 1, "at": "2025-12-31T00:00:00.000Z" }),
-            ),
-            message(
-                "old",
-                None,
-                json!({ "type": "workflow_started", "workflowId": "wf", "at": "2026-01-01T00:00:00.000Z" }),
-            ),
-            message(
-                "old",
-                Some("0"),
-                json!({ "status": "completed", "attempt": 1, "at": "2026-01-01T00:00:01.000Z", "node": node() }),
-            ),
-            message(
-                "old",
-                None,
-                json!({ "type": "workflow_completed", "at": "2026-01-01T00:00:02.000Z" }),
-            ),
-            message(
-                "new",
-                None,
-                json!({ "type": "workflow_started", "workflowId": "wf", "at": "2026-01-02T00:00:00.000Z" }),
-            ),
-            message(
-                "new",
-                None,
-                json!({ "type": "task_started", "node": node(), "attempt": 1, "at": "2026-01-02T00:00:00.000Z" }),
-            ),
+    fn a_new_run_does_not_move_the_next_page() {
+        let mut listed = vec![
+            (RunPosition::new("3", "c"), ()),
+            (RunPosition::new("2", "b"), ()),
+            (RunPosition::new("1", "a"), ()),
         ];
-        let list = run_list(messages);
+        let (first, cursor) = page_of(&listed, 2, None);
+        assert_eq!(first.len(), 2);
 
-        let runs: Vec<(&str, RunStatus, usize, usize)> = list
-            .iter()
-            .map(|run| (run.run_id.as_str(), run.status, run.completed, run.total))
-            .collect();
-        assert_eq!(
-            runs,
-            [
-                ("new", RunStatus::Running, 0, 1),
-                ("old", RunStatus::Completed, 1, 1),
-                ("solo", RunStatus::Running, 0, 1)
-            ]
-        );
-    }
-
-    #[test]
-    fn a_page_gives_a_cursor_until_the_last_run() {
-        let runs = run_list(
-            (0..3)
-                .map(|day| HistoryMessage {
-                    project_id: "test".into(),
-                    run_id: format!("run-{day}"),
-                    execution_id: None,
-                    value: json!({ "type": "workflow_started", "workflowId": "wf", "at": format!("2026-01-0{}T00:00:00.000Z", day + 1) }),
-                })
-                .collect(),
-        );
-        let first = page_of(&runs, 2, None);
-        assert_eq!(first.runs.len(), 2);
-        let second = page_of(&runs, 2, first.next_cursor.as_deref());
-        assert_eq!(second.runs.len(), 1);
-        assert_eq!(second.runs[0].run_id, "run-0");
-        assert!(second.next_cursor.is_none());
-        assert_eq!(
-            page_of(&runs, 2, Some("bad cursor")).runs[0].run_id,
-            "run-2"
-        );
-    }
-
-    #[test]
-    fn a_receipt_gives_a_completed_task_with_its_input_and_no_output() {
-        let messages = [
-            RunMessage::Event(
-                parse_event(json!({
-                    "type": "task_started", "node": node(), "attempt": 1,
-                    "at": "2026-01-01T00:00:00.000Z", "input": 5
-                }))
-                .unwrap(),
-            ),
-            RunMessage::Receipt(
-                parse_receipt(json!({
-                    "status": "completed", "node": node(), "attempt": 2,
-                    "at": "2026-01-01T00:00:01.000Z"
-                }))
-                .unwrap(),
-            ),
-        ];
-        let run = build_run_detail("test", "run-1", &messages);
-        assert_eq!(run.summary.status, RunStatus::Completed);
-        let task = &run.tasks[0];
-        assert_eq!(
-            (task.status, task.attempt, &task.input, &task.output),
-            (TaskStatus::Completed, 2, &Some(json!(5)), &None)
-        );
-        assert_eq!(task.started_at.as_deref(), Some("2026-01-01T00:00:00.000Z"));
-        assert_eq!(
-            task.finished_at.as_deref(),
-            Some("2026-01-01T00:00:01.000Z")
-        );
+        listed.insert(0, (RunPosition::new("4", "d"), ()));
+        let (second, last) = page_of(&listed, 2, cursor.as_deref());
+        assert_eq!(second, [(RunPosition::new("1", "a"), ())]);
+        assert_eq!(last, None);
+        assert_eq!(page_of(&listed, 1, Some("bad cursor")).0[0].0.run_id, "d");
     }
 }

@@ -1,11 +1,20 @@
-use crate::{auth::Caller, runs::now_ms};
+use crate::{
+    auth::Caller,
+    runs::now_ms,
+    state::{AppState, worker_presence::queries},
+};
 use axum::{
     Json,
+    extract::State,
     response::{IntoResponse, Response},
 };
 
 /// `GET /api/workers`: the live workers.
-pub(crate) async fn handle(caller: Caller) -> Result<Response, Response> {
-    let project = caller.project()?;
-    Ok(Json(project.workers(now_ms()).await?).into_response())
+pub(crate) async fn handle(
+    State(app): State<AppState>,
+    caller: Caller,
+) -> Result<Response, Response> {
+    let project_id = &caller.project()?.id;
+    let workers = queries::list_workers(project_id, &app, now_ms()).await?;
+    Ok(Json(workers).into_response())
 }

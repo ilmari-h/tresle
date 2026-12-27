@@ -306,9 +306,8 @@ To revoke all tokens of one project, set `tokens_valid_after` for that project. 
 | `GET /api/runs/{runId}/steps/{step}` | project | The stored result of one step |
 | `GET /api/workers` | project | Live workers, with their tasks, workflow versions, host, and uptime |
 | `GET /api/tasks` | project | One row for each task version: pending, in progress, and live workers |
+| `GET /ws` | project | A WebSocket that sends each new run event of the project |
 | `POST /api/tokens` | admin | Body `{ "project", "ttl" }`. Returns `{ "token", "expiresAt" }`. |
-
-A client can also trigger and read runs through the API instead of NATS:
 
 ```ts
 const client = await createClient({ api: { url: "https://tresle.example", token } });
@@ -332,8 +331,12 @@ cargo run -p tresle-cli -- workers
 | `tresle tasks` | Each task version, with its queue and live workers |
 | `tresle runs [--status S] [--limit N]` | Runs, newest first |
 | `tresle run <run-id>` | One run, with its steps and its result |
+| `tresle watch` | All runs, updated live. Needs a terminal. |
 | `tresle watch <run-id>` | One run, updated until it ends. Exits with 1 if the run fails. |
+| `tresle dev` | Starts NATS, the server, and a worker on this computer, then prints each run event |
 | `tresle token create <project> [--ttl 90d]` | A new project token. Needs an admin token. |
+
+`tresle watch` and `tresle dev` get their updates from `GET /ws`.
 
 ## JetStream layout
 

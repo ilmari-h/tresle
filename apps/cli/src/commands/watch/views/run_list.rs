@@ -2,8 +2,9 @@ use super::run_view::{Leave, RunView};
 use crate::{
     api::{Api, RunStatus, RunSummary},
     commands::runs,
+    live::{self, Follow, Live},
     style,
-    tui::{Closed, Flow, Handled, ListRow, Loading, Tui},
+    tui::{Closed, Flow, Handled, ListRow, Tui},
 };
 use anyhow::Result;
 use ratatui::{
@@ -12,7 +13,6 @@ use ratatui::{
     style::{Modifier, Style},
     text::{Line, Span},
 };
-use std::time::Duration;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Show {
@@ -46,32 +46,27 @@ impl Show {
     }
 }
 
-/// Called for each frame.
-pub type Note = Box<dyn Fn() -> Line<'static> + Send>;
-
 /// The runs of the project, newest first, with a search and a status filter. Enter or `l` opens
 /// the [`RunView`] of the selected run.
 pub struct RunList {
     api: Api,
-    interval: Duration,
+    live: Live,
     limit: usize,
     show: Show,
     search: String,
     /// True while the keys go into `search`.
     typing: bool,
-    note: Option<Note>,
 }
 
 impl RunList {
-    pub fn new(api: &Api, interval: Duration, limit: usize, note: Option<Note>) -> Self {
+    pub fn new(api: &Api, live: &Live, limit: usize) -> Self {
         Self {
             api: api.clone(),
-            interval,
+            live: live.clone(),
             limit,
             show: Show::All,
             search: String::new(),
             typing: false,
-            note,
         }
     }
 
@@ -130,16 +125,9 @@ impl Tui for RunList {
         }
     }
 
-    fn interval(&self) -> Duration {
-        self.interval
-    }
-
-    fn load(&self) -> impl Fn() -> Loading<Vec<RunSummary>> + Send + 'static {
+    fn follow(&self) -> Follow<Vec<RunSummary>> {
         let (api, limit) = (self.api.clone(), self.limit);
-        move || {
-            let api = api.clone();
-            Box::pin(async move { api.runs(limit).await })
-        }
+        Follow::start(&self.live, live::Runs { api, limit })
     }
 
     fn rows(&self, runs: &Vec<RunSummary>, frame: u64) -> Vec<ListRow<String>> {
@@ -158,9 +146,7 @@ impl Tui for RunList {
     fn header(&self, runs: &Vec<RunSummary>) -> Vec<Line<'static>> {
         let visible = self.visible(runs);
         let column_names = runs::table(&visible, None).swap_remove(0);
-        let mut lines: Vec<_> = self.note.iter().map(|note| note()).collect();
-        lines.extend([self.filter_line(), Line::default(), column_names]);
-        lines
+        vec![self.filter_line(), Line::default(), column_names]
     }
 
     fn empty(&self) -> Line<'static> {
@@ -206,7 +192,7 @@ impl Tui for RunList {
     }
 
     fn open(&mut self, terminal: &mut DefaultTerminal, run_id: &String) -> Result<Flow> {
-        let view = RunView::new(&self.api, run_id, self.interval, Leave::Back);
+        let view = RunView::new(&self.api, &self.live, run_id, Leave::Back);
         Ok(match view.show(terminal)? {
             Closed::Interrupted(_) => Flow::Quit,
             Closed::Done(_) | Closed::Left(_) => Flow::Stay,

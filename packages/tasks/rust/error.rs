@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::{error::Error, fmt};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct ErrorInfo {
@@ -6,12 +7,10 @@ pub struct ErrorInfo {
     pub message: String,
 }
 
-#[derive(Debug, thiserror::Error)]
-#[error("{info_message}")]
+#[derive(Debug)]
 pub struct TaskError {
     pub info: ErrorInfo,
     pub non_retryable: bool,
-    info_message: String,
 }
 
 impl TaskError {
@@ -22,14 +21,38 @@ impl TaskError {
         Self::named("NonRetryableError", message, true)
     }
     pub fn named(name: impl Into<String>, message: impl Into<String>, non_retryable: bool) -> Self {
-        let message = message.into();
         Self {
             info: ErrorInfo {
                 name: name.into(),
-                message: message.clone(),
+                message: message.into(),
             },
             non_retryable,
-            info_message: message,
         }
+    }
+}
+
+impl fmt::Display for TaskError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.info.message)
+    }
+}
+
+impl<E> From<E> for TaskError
+where
+    E: Error + Send + Sync + 'static,
+{
+    fn from(error: E) -> Self {
+        let mut message = error.to_string();
+        let mut source = error.source();
+        while let Some(cause) = source {
+            let text = cause.to_string();
+            // Some error types already include the text of their source.
+            if !message.contains(&text) {
+                message.push_str(": ");
+                message.push_str(&text);
+            }
+            source = cause.source();
+        }
+        Self::retryable(message)
     }
 }

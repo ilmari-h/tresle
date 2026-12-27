@@ -5,8 +5,9 @@ mod http;
 mod routes;
 mod runs;
 mod state;
+mod websockets;
 
-use state::{Project, Projects};
+use state::{ProjectConnection, Projects, State};
 
 use async_nats::jetstream;
 use std::{collections::HashMap, sync::Arc};
@@ -22,9 +23,12 @@ use tresle_worker::{ConnectionConfig, WorkerError};
 pub use runs::{
     RunDetail, RunListResponse, RunStatus, RunSummary, TaskStatus, TaskView, WorkflowView,
 };
-pub use state::project::{
-    tasks::{TaskListResponse, TaskQueueView},
-    workers::{WorkerListResponse, WorkerView},
+pub use state::{
+    event_stitcher::{RunEvent, RunUpdate},
+    history::event::{FinishedStatus, HistoryEvent, HistoryEventKind, Receipt},
+    queued_runs::{QueuedRun, RunTarget},
+    task_registrations::queries::{TaskListResponse, TaskRegistration},
+    worker_presence::queries::{WorkerListResponse, WorkerView},
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -33,6 +37,8 @@ pub enum ServerError {
     Config(String),
     #[error("NATS error: {0}")]
     Nats(String),
+    #[error("the server still loads the run history")]
+    HistoryNotLoaded,
     #[error(transparent)]
     Worker(#[from] WorkerError),
     #[error(transparent)]
@@ -80,7 +86,7 @@ impl Server {
         for project in self.projects.values() {
             responders.push(
                 CheckinResponder::subscribe(
-                    project.client.clone(),
+                    project.nats_client.clone(),
                     project.id.clone(),
                     project.store.clone(),
                 )
@@ -92,14 +98,19 @@ impl Server {
             checkins.spawn(responder.run(stop.child_token()));
         }
 
-        let mut refreshes = JoinSet::new();
-        for project in self.projects.values() {
-            refreshes.spawn(project.clone().refresh_runs(stop.child_token()));
+        let live = Arc::new(State::new(self.projects.keys()));
+        let mut updates = JoinSet::new();
+        for (id, project) in self.projects.iter() {
+            let state = live.project(id)?.clone();
+            state::spawn_updates(&mut updates, project.clone(), state, &stop);
         }
 
+        let websockets = websockets::WebSockets::new(stop.child_token());
         let router = routes::router(state::AppState {
             projects: self.projects.clone(),
             keys: self.keys.clone(),
+            live,
+            websockets: websockets.clone(),
         });
         info!(
             "serving check-ins for {} projects, listening on {}",
@@ -119,10 +130,11 @@ impl Server {
             },
         };
         stop.cancel();
+        websockets.closed().await;
         while checkins.join_next().await.is_some() {}
-        while refreshes.join_next().await.is_some() {}
+        while updates.join_next().await.is_some() {}
         for project in self.projects.values() {
-            let _ = project.client.drain().await;
+            let _ = project.nats_client.drain().await;
         }
         result
     }
@@ -169,7 +181,7 @@ impl ServerBuilder {
         if self.projects.is_empty() {
             return Err(ServerError::Config("provide at least one project".into()));
         }
-        let mut projects: HashMap<ProjectId, Project> = HashMap::new();
+        let mut projects: HashMap<ProjectId, ProjectConnection> = HashMap::new();
         for (id, connection, store) in self.projects {
             if projects.contains_key(&id) {
                 return Err(ServerError::Config(format!("duplicate project \"{id}\"")));
@@ -183,7 +195,7 @@ impl ServerBuilder {
             let tokens_valid_after = self.tokens_valid_after.get(&id).copied();
             projects.insert(
                 id.clone(),
-                Project::new(id, client, store, tokens_valid_after),
+                ProjectConnection::new(id, client, store, tokens_valid_after),
             );
         }
         if let Some(unknown) = self

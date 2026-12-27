@@ -17,7 +17,7 @@ pub enum WorkerError {
     #[error(transparent)]
     ResultsStore(#[from] tresle_results_store::ResultsStoreError),
     #[error("task error: {0}")]
-    Task(#[from] TaskError),
+    Task(TaskError),
 }
 
 impl WorkerError {
@@ -26,6 +26,12 @@ impl WorkerError {
     }
     pub(crate) fn protocol(error: impl std::fmt::Display) -> Self {
         Self::Protocol(error.to_string())
+    }
+}
+
+impl From<TaskError> for WorkerError {
+    fn from(error: TaskError) -> Self {
+        Self::Task(error)
     }
 }
 
