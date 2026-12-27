@@ -12,7 +12,7 @@ crate-type = ["rlib", "cdylib"]
 
 [features]
 default = []
-napi = ["dep:napi", "dep:napi-derive"]
+napi = ["dep:napi", "dep:napi-build", "dep:napi-derive"]
 api = ["dep:reqwest", "dep:base64"]
 
 [dependencies]
@@ -39,7 +39,7 @@ tresle-results-store = { path = "../results_store" }
 tresle-tasks = { path = "../tasks" }
 
 [build-dependencies]
-napi-build.workspace = true
+napi-build = { workspace = true, optional = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
