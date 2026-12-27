@@ -4,13 +4,15 @@ mod views;
 
 use super::{Command, Context};
 use crate::{
-    api, commands, style,
+    api::{self, Api},
+    commands,
+    live::{self, Connection, Follow, Live, Loaded},
+    style,
     tui::{Closed, Terminal, Tui},
 };
 use anyhow::{Result, bail};
 use clap::Parser;
-use std::{io::IsTerminal, process::ExitCode, time::Duration};
-pub use views::run_list::Note;
+use std::{io::IsTerminal, process::ExitCode};
 use views::{
     run_list::RunList,
     run_view::{Leave, RunView},
@@ -22,9 +24,6 @@ use views::{
 #[command(name = "watch")]
 pub struct Watch {
     run_id: Option<String>,
-    /// Milliseconds between two polls.
-    #[arg(long, default_value_t = 1000)]
-    interval: u64,
     /// The most runs that the list without a run ID shows.
     #[arg(long, default_value_t = 1000)]
     limit: usize,
@@ -32,12 +31,12 @@ pub struct Watch {
 
 impl Command for Watch {
     async fn run(self, context: &Context) -> Result<ExitCode> {
-        let interval = Duration::from_millis(self.interval.max(100));
         let terminal = std::io::stdout().is_terminal() && !context.json;
         match self.run_id {
-            Some(run_id) => watch_run(context, &run_id, interval, terminal).await,
+            Some(run_id) => watch_run(context, &run_id, terminal).await,
             None if terminal => {
-                watch_runs(&context.api, interval, self.limit, None)?;
+                let live = Live::start(&context.api);
+                RunList::new(&context.api, &live, self.limit).show(&mut Terminal::open().0)?;
                 Ok(ExitCode::SUCCESS)
             }
             None => bail!(
@@ -47,45 +46,20 @@ impl Command for Watch {
     }
 }
 
-/// The list of all runs, until the user leaves it. `note` gives a line above the list.
-pub fn watch_runs(
-    api: &api::Api,
-    interval: Duration,
-    limit: usize,
-    note: Option<Note>,
-) -> Result<()> {
-    RunList::new(api, interval, limit, note).show(&mut Terminal::open().0)?;
-    Ok(())
-}
-
-/// The run screen until the run finishes, then the run on stdout. With no terminal, it polls with
+/// The run screen until the run finishes, then the run on stdout. With no terminal, it waits with
 /// no screen.
-async fn watch_run(
-    context: &Context,
-    run_id: &str,
-    interval: Duration,
-    terminal: bool,
-) -> Result<ExitCode> {
-    // TODO: get run updates pushed (webhooks) instead of polling the run status.
+async fn watch_run(context: &Context, run_id: &str, terminal: bool) -> Result<ExitCode> {
     // A wrong run ID fails here, before the screen opens.
     let first = context.api.run_without_outputs(run_id).await?;
     if !first.summary.status.is_finished() {
+        let live = Live::start(&context.api);
         if terminal {
-            let view = RunView::new(&context.api, run_id, interval, Leave::Quit);
+            let view = RunView::new(&context.api, &live, run_id, Leave::Quit);
             if let Closed::Left(_) | Closed::Interrupted(_) = view.show(&mut Terminal::open().0)? {
                 return Ok(ExitCode::SUCCESS);
             }
         } else {
-            while !context
-                .api
-                .run_without_outputs(run_id)
-                .await?
-                .summary
-                .status
-                .is_finished()
-            {
-                tokio::time::sleep(interval).await;
-            }
+            wait_until_finished(&context.api, &live, run_id).await?;
         }
     }
     if context.json {
@@ -96,4 +70,23 @@ async fn watch_run(
     let run = context.api.run(run_id).await?;
     style::print(&commands::run::lines(&run, None));
     Ok(run.summary.status.exit_code())
+}
+
+/// Prints a lost connection on stderr and continues. An error if the server refuses the connection.
+async fn wait_until_finished(api: &Api, live: &Live, run_id: &str) -> Result<()> {
+    let (api, run_id) = (api.clone(), run_id.to_owned());
+    let mut follow = Follow::start(live, live::Run { api, run_id });
+    loop {
+        follow.changed().await?;
+        match &*follow.latest() {
+            Loaded::Data(run) if run.summary.status.is_finished() => return Ok(()),
+            Loaded::Failed(error, _) => {
+                if let Connection::Refused(_) = *live.connection().borrow() {
+                    bail!("{error}");
+                }
+                eprintln!("{error}. Trying again.");
+            }
+            Loaded::Data(_) | Loaded::Waiting => {}
+        }
+    }
 }

@@ -2,10 +2,12 @@ use crate::commands::watch::{pane, steps::Steps};
 use crate::{
     api::{Api, RunDetail, TaskStatus, TaskView},
     commands::run::{self, Item},
-    tui::{ListRow, Loading, Pane, Tui},
+    live::{self, Follow, Live},
+    style,
+    tui::{ListRow, Pane, Tui},
 };
 use ratatui::text::Line;
-use std::{collections::HashMap, time::Duration};
+use std::collections::HashMap;
 
 /// How the run screen ends.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -17,28 +19,28 @@ pub enum Leave {
 }
 
 /// The live view of one run: the run tree, and a side pane with the details of the selected
-/// row. The poll stops when the run finishes.
+/// row.
 ///
-/// The poll does not get the outputs. The screen fetches the output of a step one time:
+/// The live run has no outputs. The screen fetches the output of a step one time:
 /// - when the screen opens, for the last step if it completed,
-/// - when a poll shows that a step completed,
+/// - when a step completes,
 /// - when the selection stays on a completed row with no output.
 pub struct RunView {
     api: Api,
     run_id: String,
-    interval: Duration,
+    live: Live,
     leave: Leave,
     steps: Steps,
-    /// The status of each task in the previous poll. `None` before the first poll.
+    /// The status of each task in the previous frame. `None` before the first frame with data.
     previous: Option<HashMap<String, TaskStatus>>,
 }
 
 impl RunView {
-    pub fn new(api: &Api, run_id: &str, interval: Duration, leave: Leave) -> Self {
+    pub fn new(api: &Api, live: &Live, run_id: &str, leave: Leave) -> Self {
         Self {
             api: api.clone(),
             run_id: run_id.to_owned(),
-            interval,
+            live: live.clone(),
             leave,
             steps: Steps::new(api, run_id),
             previous: None,
@@ -54,24 +56,13 @@ impl Tui for RunView {
         format!("run {}", self.run_id)
     }
 
-    fn interval(&self) -> Duration {
-        self.interval
-    }
-
-    fn load(&self) -> impl Fn() -> Loading<RunDetail> + Send + 'static {
+    fn follow(&self) -> Follow<RunDetail> {
         let (api, run_id) = (self.api.clone(), self.run_id.clone());
-        move || {
-            let (api, run_id) = (api.clone(), run_id.clone());
-            Box::pin(async move { api.run_without_outputs(&run_id).await })
-        }
+        Follow::start(&self.live, live::Run { api, run_id })
     }
 
     fn rows(&self, run: &RunDetail, frame: u64) -> Vec<ListRow<Item>> {
         run::rows(run, Some(frame))
-    }
-
-    fn last(run: &RunDetail) -> bool {
-        run.summary.status.is_finished()
     }
 
     fn done(&self, run: &RunDetail) -> bool {
@@ -94,6 +85,7 @@ impl Tui for RunView {
     }
 
     fn tick(&mut self, run: &mut RunDetail, selected: Option<&Item>, rested: bool) {
+        add_running_durations(run);
         self.steps.receive();
         prefetch(&mut self.steps, &mut self.previous, run);
         self.steps.fill(run);
@@ -110,7 +102,19 @@ impl Tui for RunView {
     }
 }
 
-/// Fetches the steps that completed since the previous poll. On the first poll, fetches the last
+/// The server gives the durations at the time of the load, so the running ones are older.
+fn add_running_durations(run: &mut RunDetail) {
+    if !run.summary.status.is_finished() {
+        run.duration_ms = Some(run.summary.duration_ms());
+    }
+    for task in &mut run.tasks {
+        if let (Some(started_at), None) = (&task.started_at, &task.finished_at) {
+            task.duration_ms = Some(style::age_ms(started_at) as u64);
+        }
+    }
+}
+
+/// Fetches the steps that completed since the previous call. On the first call, fetches the last
 /// step if it completed.
 fn prefetch(
     steps: &mut Steps,
@@ -169,7 +173,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_first_poll_fetches_only_the_last_completed_step() {
+    async fn the_first_call_fetches_only_the_last_completed_step() {
         let mut steps = steps();
         let mut previous = None;
         prefetch(&mut steps, &mut previous, &run(&["completed", "completed"]));
@@ -182,7 +186,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_later_poll_fetches_each_step_that_completed_since_the_previous_poll() {
+    async fn a_later_call_fetches_each_step_that_completed_since_the_previous_call() {
         let mut steps = steps();
         let mut previous = None;
         prefetch(&mut steps, &mut previous, &run(&["completed", "retrying"]));

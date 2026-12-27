@@ -331,8 +331,12 @@ cargo run -p tresle-cli -- workers
 | `tresle tasks` | Each task version, with its queue and live workers |
 | `tresle runs [--status S] [--limit N]` | Runs, newest first |
 | `tresle run <run-id>` | One run, with its steps and its result |
+| `tresle watch` | All runs, updated live. Needs a terminal. |
 | `tresle watch <run-id>` | One run, updated until it ends. Exits with 1 if the run fails. |
+| `tresle dev` | Starts NATS, the server, and a worker on this computer, then prints each run event |
 | `tresle token create <project> [--ttl 90d]` | A new project token. Needs an admin token. |
+
+`tresle watch` and `tresle dev` get their updates from `GET /ws`.
 
 ## JetStream layout
 

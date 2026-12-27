@@ -1,5 +1,6 @@
 mod api;
 mod commands;
+mod live;
 mod style;
 mod tui;
 
@@ -44,6 +45,8 @@ fn registry() -> Registry {
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    // The dependencies enable two providers, and rustls panics if it must select one itself.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let registry = registry();
     let matches = registry.clap().get_matches();
     let result = async {

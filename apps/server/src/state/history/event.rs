@@ -2,11 +2,11 @@ use serde::{Deserialize, Serialize};
 use tresle_worker::{RunId, RunTaskNode, WorkflowId};
 
 /// One message of `TRESLE_HISTORY` without its payloads. `sequence` finds the full message.
-#[derive(Clone, Debug, Serialize)]
-pub(crate) struct HistoryEvent {
-    /// The position in `TRESLE_HISTORY`.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct HistoryEvent {
+    /// The position in `TRESLE_HISTORY`. Zero in a client of `/ws`.
     #[serde(skip)]
-    pub sequence: u64,
+    pub(crate) sequence: u64,
     #[serde(flatten)]
     pub kind: HistoryEventKind,
 }
@@ -18,52 +18,51 @@ pub(crate) struct HistoryEvent {
     rename_all = "snake_case",
     rename_all_fields = "camelCase"
 )]
-pub(crate) enum HistoryEventKind {
+pub enum HistoryEventKind {
     WorkflowStarted {
         workflow_id: WorkflowId,
-        #[serde(rename(deserialize = "at"))]
+        #[serde(rename(deserialize = "at"), alias = "timestamp")]
         timestamp: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         parent_node_id: Option<String>,
     },
     WorkflowCompleted {
-        #[serde(rename(deserialize = "at"))]
+        #[serde(rename(deserialize = "at"), alias = "timestamp")]
         timestamp: String,
     },
     WorkflowFailed {
-        #[serde(rename(deserialize = "at"))]
+        #[serde(rename(deserialize = "at"), alias = "timestamp")]
         timestamp: String,
     },
     TaskStarted {
         node: RunTaskNode,
         attempt: u32,
-        #[serde(rename(deserialize = "at"))]
+        #[serde(rename(deserialize = "at"), alias = "timestamp")]
         timestamp: String,
     },
     TaskRetrying {
         node: RunTaskNode,
         attempt: u32,
-        #[serde(rename(deserialize = "at"))]
+        #[serde(rename(deserialize = "at"), alias = "timestamp")]
         timestamp: String,
     },
-    /// The terminal receipt of a task. Its message has no `type` field.
-    #[serde(skip_deserializing)]
+    /// The terminal receipt of a task. Its message in NATS has no `type` field.
     TaskFinished(Receipt),
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-pub(crate) struct Receipt {
+pub struct Receipt {
     pub status: FinishedStatus,
     #[serde(default)]
     pub attempt: u32,
     pub node: RunTaskNode,
-    #[serde(rename(deserialize = "at"))]
+    #[serde(rename(deserialize = "at"), alias = "timestamp")]
     pub timestamp: String,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
-pub(crate) enum FinishedStatus {
+pub enum FinishedStatus {
     Completed,
     Failed,
 }
@@ -99,7 +98,7 @@ impl HistoryEvent {
     }
 
     /// `None` for an event of the full run.
-    pub(crate) fn node(&self) -> Option<&RunTaskNode> {
+    pub fn node(&self) -> Option<&RunTaskNode> {
         match &self.kind {
             HistoryEventKind::TaskStarted { node, .. }
             | HistoryEventKind::TaskRetrying { node, .. }
@@ -110,7 +109,19 @@ impl HistoryEvent {
         }
     }
 
-    pub(crate) fn timestamp(&self) -> &str {
+    /// How the run ended, if this event ends it. The receipt of a standalone task also ends its run.
+    pub fn run_end(&self) -> Option<FinishedStatus> {
+        match &self.kind {
+            HistoryEventKind::WorkflowCompleted { .. } => Some(FinishedStatus::Completed),
+            HistoryEventKind::WorkflowFailed { .. } => Some(FinishedStatus::Failed),
+            HistoryEventKind::TaskFinished(receipt) if is_standalone(&receipt.node) => {
+                Some(receipt.status)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn timestamp(&self) -> &str {
         match &self.kind {
             HistoryEventKind::WorkflowStarted { timestamp, .. }
             | HistoryEventKind::WorkflowCompleted { timestamp }
@@ -120,6 +131,11 @@ impl HistoryEvent {
             | HistoryEventKind::TaskFinished(Receipt { timestamp, .. }) => timestamp,
         }
     }
+}
+
+/// True for a task that a trigger started on its own.
+pub(crate) fn is_standalone(node: &RunTaskNode) -> bool {
+    node.workflow_version.is_none() && node.workflow_path.is_empty()
 }
 
 #[cfg(test)]

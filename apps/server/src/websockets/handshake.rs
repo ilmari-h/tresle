@@ -13,7 +13,7 @@ use tracing::debug;
 
 pub(super) type Socket = WebSocketStream<TokioIo<Upgraded>>;
 
-/// In bytes. Clients send only control frames.
+/// Clients send only control frames.
 const MAX_INCOMING: usize = 4 * 1024;
 
 /// The 101 response, and the connection that is ready after the client gets the response.

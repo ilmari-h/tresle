@@ -3,7 +3,7 @@ use ratatui::{
     style::{Color, Modifier, Style},
     text::{Line, Span},
 };
-use std::io::IsTerminal;
+use std::io::{IsTerminal, Write};
 
 /// One animation frame lasts this long, in milliseconds.
 pub const FRAME_MS: u64 = 120;
@@ -234,7 +234,8 @@ pub fn print(lines: &[Line<'_>]) {
                 text.push_str(&span.content);
             }
         }
-        println!("{text}");
+        // `println!` panics if stdout is closed.
+        let _ = writeln!(std::io::stdout(), "{text}");
     }
 }
 

@@ -1,5 +1,8 @@
-use super::{Closed, Copy, Entry, Pane, Poller, chrome, is_interrupt};
-use crate::style::{self, FRAME_MS};
+use super::{Closed, Copy, Entry, Pane, chrome, is_interrupt, placeholder, status};
+use crate::{
+    live::Follow,
+    style::{self, FRAME_MS},
+};
 use anyhow::Result;
 use ratatui::{
     DefaultTerminal, Frame,
@@ -9,14 +12,7 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Block, BorderType, Padding, Paragraph, Wrap},
 };
-use std::{
-    future::Future,
-    pin::Pin,
-    time::{Duration, Instant},
-};
-
-/// One load of the data of a screen.
-pub type Loading<T> = Pin<Box<dyn Future<Output = Result<T>> + Send>>;
+use std::time::{Duration, Instant};
 
 /// One selectable row of the list. `key` keeps the selection on the same row when the data
 /// reloads.
@@ -49,7 +45,7 @@ const FLASH: Duration = Duration::from_secs(2);
 const REST: Duration = Duration::from_millis(150);
 
 /// An interactive screen: a list of selectable rows, and a side pane with the details of the
-/// selected row. The screen gives its data and its content. [`Tui::show`] polls the data, draws
+/// selected row. The screen gives its data and its content. [`Tui::show`] follows the data, draws
 /// the screen, and handles the shared keys:
 ///
 /// - list: `j` `k` move, `g` `G` top and bottom, space and PgUp/PgDn page, `l` or Enter go to the
@@ -57,25 +53,18 @@ const REST: Duration = Duration::from_millis(150);
 /// - pane: `j` `k` move between the entries, `y` copies, `h` goes back to the list,
 /// - both: `p` shows or hides the pane, `q` and Esc leave, Ctrl-C quits.
 pub trait Tui: Sized {
-    /// The data that one poll loads.
+    /// The data that the screen shows.
     type Data: Clone + Send + Sync + 'static;
     /// The identity of a row.
     type Key: Clone + PartialEq;
 
     fn title(&self, data: Option<&Self::Data>) -> String;
 
-    /// The time between the end of one load and the start of the next.
-    fn interval(&self) -> Duration;
-
-    fn load(&self) -> impl Fn() -> Loading<Self::Data> + Send + 'static;
+    /// Starts the live data of the screen.
+    fn follow(&self) -> Follow<Self::Data>;
 
     /// The rows of the list, in display order.
     fn rows(&self, data: &Self::Data, frame: u64) -> Vec<ListRow<Self::Key>>;
-
-    /// True when the data does not change any more. The poll then stops.
-    fn last(_data: &Self::Data) -> bool {
-        false
-    }
 
     /// True when the screen closes with `data` as [`Closed::Done`].
     fn done(&self, _data: &Self::Data) -> bool {
@@ -139,16 +128,16 @@ pub trait Tui: Sized {
 
     /// Shows the screen in `terminal` until the user leaves or [`Tui::done`] is true.
     fn show(mut self, terminal: &mut DefaultTerminal) -> Result<Closed<Self::Data>> {
-        let poller = Poller::start(self.interval(), Self::last, self.load());
+        let follow = self.follow();
         let mut state = State::<Self::Key>::new();
         let mut frame_index: u64 = 0;
         loop {
             let (mut data, load_status, placeholder) = {
-                let loaded = poller.latest();
+                let loaded = follow.latest();
                 (
                     loaded.data().cloned(),
-                    loaded.status(),
-                    loaded.placeholder(frame_index),
+                    status(&loaded).to_owned(),
+                    placeholder(&loaded, frame_index),
                 )
             };
             if let Some(data) = data.as_ref().filter(|data| self.done(data)) {

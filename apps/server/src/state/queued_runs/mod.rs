@@ -2,18 +2,19 @@ pub(crate) mod subscription;
 
 use async_nats::HeaderMap;
 use chrono::{DateTime, SecondsFormat, Utc};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tresle_worker::{
     RunId, TaskId, WorkflowId,
     protocol::{self, IncomingTaskHeaders},
 };
 
 /// The first task message of a run in `TRESLE_TASKS`, without its input.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "type", rename = "run_queued")]
-pub(crate) struct QueuedRun {
+pub struct QueuedRun {
+    /// Empty in a client of `/ws`.
     #[serde(skip)]
-    pub subject: String,
+    pub(crate) subject: String,
     /// RFC 3339 UTC with milliseconds.
     pub timestamp: String,
     #[serde(flatten)]
@@ -21,9 +22,9 @@ pub(crate) struct QueuedRun {
 }
 
 /// What a trigger started.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(untagged, rename_all_fields = "camelCase")]
-pub(crate) enum RunTarget {
+pub enum RunTarget {
     Workflow { workflow_id: WorkflowId },
     Task { task_id: TaskId, task_version: u32 },
 }
@@ -37,7 +38,7 @@ pub(crate) enum QueueUpdate {
 }
 
 impl RunTarget {
-    pub(crate) fn id(&self) -> &str {
+    pub fn id(&self) -> &str {
         match self {
             Self::Workflow { workflow_id } => workflow_id.as_str(),
             Self::Task { task_id, .. } => task_id.as_str(),

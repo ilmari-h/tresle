@@ -4,7 +4,7 @@ use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use tresle_worker::{ErrorInfo, ProjectId, RunTaskNode, TaskOutcome, TaskResult};
 
-use crate::state::history::{FinishedStatus, HistoryEvent, HistoryEventKind, Run};
+use crate::state::history::{FinishedStatus, HistoryEvent, HistoryEventKind, Run, is_standalone};
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -166,11 +166,6 @@ pub(crate) fn started_at(run: Run<'_>) -> Option<&str> {
         .or_else(|| run.queued().map(|queued| queued.timestamp.as_str()))
 }
 
-/// True for a task that a trigger started on its own. Its receipt also ends the run.
-fn is_standalone(node: &RunTaskNode) -> bool {
-    node.workflow_version.is_none() && node.workflow_path.is_empty()
-}
-
 pub(crate) fn summary_of(project_id: &ProjectId, run: Run) -> RunSummary {
     summarize(project_id, run, &tasks_of(run))
 }
@@ -217,16 +212,9 @@ fn summarize(project_id: &ProjectId, run: Run, tasks: &[TaskView]) -> RunSummary
         _ => None,
     });
     let end = run.history().find_map(|event| {
-        let status = match &event.kind {
-            HistoryEventKind::WorkflowCompleted { .. } => RunStatus::Completed,
-            HistoryEventKind::WorkflowFailed { .. } => RunStatus::Failed,
-            HistoryEventKind::TaskFinished(receipt) if is_standalone(&receipt.node) => {
-                match receipt.status {
-                    FinishedStatus::Completed => RunStatus::Completed,
-                    FinishedStatus::Failed => RunStatus::Failed,
-                }
-            }
-            _ => return None,
+        let status = match event.run_end()? {
+            FinishedStatus::Completed => RunStatus::Completed,
+            FinishedStatus::Failed => RunStatus::Failed,
         };
         Some((status, event.timestamp().to_owned()))
     });

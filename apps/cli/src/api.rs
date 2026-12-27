@@ -19,6 +19,15 @@ impl Api {
         }
     }
 
+    /// `ws://` for `http://`, and `wss://` for `https://`.
+    pub fn websocket_url(&self) -> String {
+        format!("{}/ws", self.base.replacen("http", "ws", 1))
+    }
+
+    pub fn token(&self) -> Option<&str> {
+        self.token.as_deref()
+    }
+
     pub async fn raw(&self, path: &str) -> Result<Value> {
         self.get(path).await
     }
@@ -304,6 +313,7 @@ pub struct TaskView {
 #[derive(Clone, Deserialize)]
 pub struct StepResult {
     pub output: Option<Value>,
+    pub error: Option<TaskError>,
 }
 
 #[derive(Clone, Deserialize)]

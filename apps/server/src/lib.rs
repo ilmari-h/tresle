@@ -24,6 +24,9 @@ pub use runs::{
     RunDetail, RunListResponse, RunStatus, RunSummary, TaskStatus, TaskView, WorkflowView,
 };
 pub use state::{
+    event_stitcher::{RunEvent, RunUpdate},
+    history::event::{FinishedStatus, HistoryEvent, HistoryEventKind, Receipt},
+    queued_runs::{QueuedRun, RunTarget},
     task_registrations::queries::{TaskListResponse, TaskRegistration},
     worker_presence::queries::{WorkerListResponse, WorkerView},
 };

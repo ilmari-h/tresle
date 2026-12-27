@@ -3,7 +3,7 @@ mod payloads;
 pub(crate) mod queries;
 pub(crate) mod subscription;
 
-pub(crate) use event::{FinishedStatus, HistoryEvent, HistoryEventKind};
+pub(crate) use event::{FinishedStatus, HistoryEvent, HistoryEventKind, is_standalone};
 
 use super::{event_stitcher::RunEvent, queued_runs::RunTarget};
 use std::collections::{BTreeMap, HashMap, HashSet};

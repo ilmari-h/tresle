@@ -3,24 +3,25 @@ use super::{
     history::{HistoryEvent, HistoryUpdate, ProjectHistory},
     queued_runs::{QueueUpdate, QueuedRun},
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use tresle_worker::RunId;
 
-#[derive(Clone, Debug, Serialize)]
+// `History` must come first: the fields of `QueuedRun` also match a `workflow_started` event.
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(untagged)]
-pub(crate) enum RunEvent {
+pub enum RunEvent {
+    History(HistoryEvent),
     /// Always the first event of its run.
     Queued(QueuedRun),
-    History(HistoryEvent),
 }
 
 /// What the subscribers of a project get. The JSON is one message of `/ws`.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct RunUpdate {
+pub struct RunUpdate {
     pub run_id: RunId,
     #[serde(flatten)]
     pub event: RunEvent,
