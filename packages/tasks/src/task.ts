@@ -31,7 +31,7 @@ export interface TaskDefinition<Id extends string, S extends AnySchema, Out> {
   input: S;
   run: (input: StandardSchemaV1.InferOutput<S>, ctx: TaskContext) => Out | Promise<Out>;
   retry?: RetryPolicy;
-  /** Per attempt deadline, counts as a retryable failure. Default: none. */
+  /** Per attempt deadline, counts as a retryable failure. The worker can set a lower maximum. Default: none. */
   timeoutMs?: number;
   /** A trigger with the same key inside `ttl` returns the run ID of the first trigger. */
   idempotency?: Idempotency<StandardSchemaV1.InferInput<NoInfer<S>>>;

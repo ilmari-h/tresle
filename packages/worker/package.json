@@ -4,12 +4,31 @@
   "license": "MIT",
   "type": "module",
   "exports": {
-    ".": "./src/index.ts",
-    "./internal": "./src/internal.ts"
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./internal": {
+      "types": "./dist/internal.d.ts",
+      "default": "./dist/internal.js"
+    },
+    "./dev": {
+      "types": "./dist/dev.d.ts",
+      "default": "./dist/dev.js"
+    }
+  },
+  "files": [
+    "dist",
+    "native/index.cjs"
+  ],
+  "engines": {
+    "node": ">=22"
   },
   "scripts": {
-    "build:native": "napi build --platform --release --features napi --output-dir native",
-    "build:native:debug": "napi build --platform --features napi --output-dir native",
+    "build": "rm -rf dist && tsc -p tsconfig.build.json",
+    "prepack": "bun run build",
+    "build:native": "napi build --platform --release --features napi --js index.cjs --output-dir native",
+    "build:native:debug": "napi build --platform --features napi --js index.cjs --output-dir native",
     "native:packages": "napi create-npm-dirs",
     "native:prepublish": "napi pre-publish -t npm"
   },

@@ -99,6 +99,10 @@ pub struct ConnectionConfig {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkerConfig {
+    /// The maximum duration of each task attempt. A task can set only a shorter timeout.
+    /// Default: `u64::MAX`, no limit in practice.
+    #[serde(default = "default_global_task_timeout")]
+    pub global_task_timeout_ms: u64,
     #[serde(default = "default_ack_wait")]
     pub ack_wait_ms: u64,
     #[serde(default)]
@@ -127,6 +131,7 @@ impl Default for ConnectionConfig {
 impl Default for WorkerConfig {
     fn default() -> Self {
         Self {
+            global_task_timeout_ms: default_global_task_timeout(),
             ack_wait_ms: default_ack_wait(),
             pull_backoff: PullBackoff::default(),
         }
@@ -135,6 +140,9 @@ impl Default for WorkerConfig {
 
 impl WorkerConfig {
     pub(crate) fn validate(&self) -> Result<(), String> {
+        if self.global_task_timeout_ms == 0 {
+            return Err("globalTaskTimeoutMs must be at least 1".into());
+        }
         if self.ack_wait_ms < 3 {
             return Err("ackWaitMs must be at least 3".into());
         }
@@ -168,6 +176,9 @@ impl ConnectionConfig {
     }
 }
 
+const fn default_global_task_timeout() -> u64 {
+    u64::MAX
+}
 const fn default_ack_wait() -> u64 {
     30_000
 }

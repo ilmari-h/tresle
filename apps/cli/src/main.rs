@@ -6,7 +6,8 @@ mod tui;
 use api::Api;
 use clap::{CommandFactory, FromArgMatches};
 use commands::{
-    Context, Registry, run::Run, runs::Runs, tasks::Tasks, token, watch::Watch, workers::Workers,
+    Context, Registry, dev::Dev, run::Run, runs::Runs, tasks::Tasks, token, watch::Watch,
+    workers::Workers,
 };
 use std::process::ExitCode;
 
@@ -19,7 +20,7 @@ struct Global {
         long,
         global = true,
         env = "TRESLE_SERVER",
-        default_value = "http://localhost:3000"
+        default_value = "http://localhost:8765"
     )]
     server: String,
     /// A project token, or an admin token for `token create`.
@@ -38,6 +39,7 @@ fn registry() -> Registry {
         .command::<Run>()
         .group(token::group())
         .command::<Watch>()
+        .command::<Dev>()
 }
 
 #[tokio::main]

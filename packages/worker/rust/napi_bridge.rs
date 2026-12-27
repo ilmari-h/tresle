@@ -23,8 +23,10 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
 };
 
-type AsyncBufferCallback = Arc<ThreadsafeFunction<Buffer, Promise<Buffer>, Buffer, Status, false>>;
-type BufferCallback = Arc<ThreadsafeFunction<Buffer, (), Buffer, Status, false>>;
+// The last `true` makes the callbacks weak: they do not keep the Node.js event loop alive.
+type AsyncBufferCallback =
+    Arc<ThreadsafeFunction<Buffer, Promise<Buffer>, Buffer, Status, false, true>>;
+type BufferCallback = Arc<ThreadsafeFunction<Buffer, (), Buffer, Status, false, true>>;
 
 static INVOCATION_ID: AtomicU64 = AtomicU64::new(1);
 

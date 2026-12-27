@@ -263,7 +263,7 @@ new Worker({}, [
 `apps/server` holds the list of projects and the result store of each project. It serves the API and answers the worker check-ins. Start it with a config file:
 
 ```toml
-listen = "0.0.0.0:3000"
+listen = "0.0.0.0:8765"
 signing_key = "server.key"
 
 [[projects]]
@@ -320,7 +320,7 @@ let client = Client::connect_api("https://tresle.example", &token)?; // cargo fe
 
 ## CLI
 
-`apps/cli` builds the `tresle` command. It reads the API at `--server` or `TRESLE_SERVER` (default `http://localhost:3000`), with the token from `--token` or `TRESLE_TOKEN`.
+`apps/cli` builds the `tresle` command. It reads the API at `--server` or `TRESLE_SERVER` (default `http://localhost:8765`), with the token from `--token` or `TRESLE_TOKEN`.
 
 ```sh
 cargo run -p tresle-cli -- workers
@@ -397,7 +397,8 @@ The consumers belong to tresle. The worker creates and updates them, and they us
 3. Type-check: `bun run typecheck`.
 4. Test the engine: `bun run test:rust`. The Rust tests in `packages/worker/tests` cover workflows, retries, timeouts, concurrency, the reaper, and the streams. They build tasks at runtime with closures. `tests/engine/typed.rs` covers the `Task` trait.
 5. Test the TypeScript packages: `bun run test`. `tests/parity.test.ts` runs the scenarios in `tests/fixtures/parity` and compares the NATS traffic to the traces of the Rust worker and client. The other TypeScript tests cover only TypeScript behavior.
-6. Run the stress test: `bun run test:stress`.
+6. Test the published form of the TypeScript packages: `bun run test:packages`. It compiles and packs them, installs the tarballs in an empty project, and runs a workflow on Node.js and Bun. Run `bun run native:build` first.
+7. Run the stress test: `bun run test:stress`.
 
 All tests need NATS on `NATS_URL`, default `nats://localhost:4222`. After a change to the engine traffic, write new traces with `TRESLE_UPDATE_TRACES=1 cargo test -p tresle-worker --test parity`.
 

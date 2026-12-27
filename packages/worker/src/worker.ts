@@ -54,6 +54,8 @@ export interface ConnectionConfig {
 }
 
 export interface WorkerConfig {
+  /** Maximum duration in ms of each task attempt. A task can set only a shorter `timeoutMs`. Default: no limit. */
+  globalTaskTimeoutMs?: number;
   /** Lease length. The worker extends it with a heartbeat at a third of this value. Default 30000. */
   ackWaitMs?: number;
   logger?: Logger;
@@ -290,7 +292,17 @@ export class Worker {
       nativeResultStore,
       this.#skipCheckIn,
     );
-    return { stop: () => running.stop() };
+    // The native callbacks do not keep the process alive. This timer does, until stop() ends.
+    const keepAlive = setInterval(() => {}, 2 ** 31 - 1);
+    return {
+      stop: async () => {
+        try {
+          await running.stop();
+        } finally {
+          clearInterval(keepAlive);
+        }
+      },
+    };
   }
 }
 
@@ -380,6 +392,12 @@ function normalizeConnection(config: ConnectionConfig): unknown {
 
 function validateConfig(config: Omit<WorkerConfig, "logger">): void {
   if (
+    config.globalTaskTimeoutMs !== undefined &&
+    (!Number.isSafeInteger(config.globalTaskTimeoutMs) || config.globalTaskTimeoutMs < 1)
+  ) {
+    throw new Error("globalTaskTimeoutMs must be an integer from 1 to Number.MAX_SAFE_INTEGER");
+  }
+  if (
     config.ackWaitMs !== undefined &&
     (!Number.isInteger(config.ackWaitMs) || config.ackWaitMs < 3)
   ) {
@@ -400,6 +418,6 @@ let loadedNative: NativeModule | undefined;
 function loadNative(): NativeModule {
   if (loadedNative) return loadedNative;
   const require = createRequire(import.meta.url);
-  loadedNative = require("../native/index.js") as NativeModule;
+  loadedNative = require("../native/index.cjs") as NativeModule;
   return loadedNative;
 }

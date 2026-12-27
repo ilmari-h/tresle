@@ -49,6 +49,7 @@ pub trait Task: Send + Sync + 'static {
     /// At least 1. Checked at compile time.
     const VERSION: u32;
     const RETRY: RetryPolicy = RetryPolicy::DEFAULT;
+    /// The deadline of each attempt. `global_task_timeout_ms` of the worker can set a lower one.
     const TIMEOUT_MS: Option<u64> = None;
 
     type Input: Serialize + DeserializeOwned + Send + 'static;
