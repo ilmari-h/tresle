@@ -6,8 +6,9 @@ use crate::{
 use serde::Serialize;
 use std::time::Duration;
 use tresle_results_store::ProjectId;
+use utoipa::ToSchema;
 
-#[derive(Serialize)]
+#[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct MintedToken {
     pub token: String,

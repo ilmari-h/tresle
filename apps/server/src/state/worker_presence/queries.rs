@@ -5,11 +5,13 @@ use tresle_worker::{
     ProjectId,
     protocol::{PresenceTask, PresenceWorkflow, WORKERS_BUCKET, WorkerPresence},
 };
+use utoipa::ToSchema;
 
-#[derive(Serialize)]
+#[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkerView {
     pub worker_id: String,
+    /// `rust` or `typescript`.
     pub sdk: String,
     pub host: Option<String>,
     pub pid: u32,
@@ -20,7 +22,7 @@ pub struct WorkerView {
     pub workflows: Vec<PresenceWorkflow>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, ToSchema)]
 pub struct WorkerListResponse {
     pub workers: Vec<WorkerView>,
 }

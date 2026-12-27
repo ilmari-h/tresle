@@ -25,6 +25,8 @@ enum Command {
         #[arg(long)]
         out: PathBuf,
     },
+    /// Prints the OpenAPI document of the API.
+    Openapi,
     /// Prints a new admin token, signed with the key of the config file.
     AdminToken {
         #[arg(long, env = "TRESLE_SERVER_CONFIG")]
@@ -74,6 +76,10 @@ async fn run(cli: Cli) -> Result<(), ServerError> {
             std::fs::write(&out, Keys::generate_pem()?)?;
             restrict(&out)?;
             println!("wrote {}", out.display());
+            Ok(())
+        }
+        Some(Command::Openapi) => {
+            println!("{}", tresle_server::openapi_json()?);
             Ok(())
         }
         Some(Command::AdminToken { config, ttl }) => {

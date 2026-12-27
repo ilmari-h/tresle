@@ -6,6 +6,7 @@ use serde_json::Value;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct TriggerRequest {
     #[serde(flatten)]
     pub target: TriggerTarget,
@@ -14,22 +15,28 @@ pub struct TriggerRequest {
     pub idempotency: Option<IdempotencyRequest>,
 }
 
-/// Serialized as `{ "task": { "id", "version" } }` or `{ "workflow": { "id", "version" } }`.
+/// The task or the workflow to run.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub enum TriggerTarget {
     Task {
+        #[cfg_attr(feature = "openapi", schema(value_type = String))]
         id: TaskId,
         version: u32,
     },
     Workflow {
+        #[cfg_attr(feature = "openapi", schema(value_type = String))]
         id: WorkflowId,
+        /// The worker log shows the version of each workflow that it registers.
+        #[cfg_attr(feature = "openapi", schema(value_type = String))]
         version: WorkflowVersion,
     },
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct IdempotencyRequest {
     pub key: String,
     pub ttl_ms: u64,

@@ -4,7 +4,28 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use serde_json::json;
+use serde::Serialize;
+use utoipa::{IntoResponses, ToSchema};
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct ErrorBody {
+    error: String,
+}
+
+/// The errors of each route that needs a project token.
+#[derive(IntoResponses)]
+#[allow(dead_code)]
+pub(crate) enum ProjectErrors {
+    /// The token is missing, not valid, or expired.
+    #[response(status = 401)]
+    Unauthorized(#[to_schema] ErrorBody),
+    /// The token is an admin token.
+    #[response(status = 403)]
+    Forbidden(#[to_schema] ErrorBody),
+    /// NATS does not answer, or the server still loads the run history.
+    #[response(status = 503)]
+    Unavailable(#[to_schema] ErrorBody),
+}
 
 impl IntoResponse for ServerError {
     fn into_response(self) -> Response {
@@ -19,7 +40,8 @@ impl From<ServerError> for Response {
 }
 
 pub(crate) fn error(status: StatusCode, message: &str) -> Response {
-    (status, Json(json!({ "error": message }))).into_response()
+    let error = message.to_owned();
+    (status, Json(ErrorBody { error })).into_response()
 }
 
 pub(crate) fn not_found() -> Response {

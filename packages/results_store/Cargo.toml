@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[features]
+openapi = ["dep:utoipa", "tresle-tasks/openapi"]
+
 [dependencies]
 async-nats.workspace = true
 async-trait.workspace = true
@@ -19,4 +22,5 @@ thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
+utoipa = { workspace = true, optional = true }
 tresle-tasks = { path = "../tasks" }

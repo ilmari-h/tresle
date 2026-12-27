@@ -1,13 +1,13 @@
 use crate::{
     auth::Caller,
-    http::not_found,
-    runs::now_ms,
+    http::{ErrorBody, ProjectErrors, not_found},
+    runs::{RunDetail, now_ms},
     state::{AppState, history::queries},
 };
 use axum::{
     Json,
     extract::{Path, Query, State},
-    response::{IntoResponse, Response},
+    response::Response,
 };
 use serde::Deserialize;
 
@@ -16,19 +16,34 @@ pub(crate) struct RunQuery {
     outputs: Option<bool>,
 }
 
-/// `GET /api/runs/{run_id}`: the live state of the run, with its inputs and outputs.
-/// `?outputs=false` leaves out the outputs of the completed tasks:
-/// `GET /api/runs/{run_id}/steps/{step}` gives each output.
+/// Get a run
+///
+/// Returns one run, with its tasks and nested workflows.
+#[utoipa::path(
+    get,
+    path = "/api/runs/{run_id}",
+    operation_id = "getRun",
+    tag = "Runs",
+    params(
+        ("run_id" = String, Path, description = "The run ID"),
+        ("outputs" = Option<bool>, Query, description = "False leaves out the outputs of the completed tasks. Default true."),
+    ),
+    responses(
+        (status = 200, description = "The run", body = RunDetail),
+        (status = 404, description = "The run does not exist", body = ErrorBody),
+        ProjectErrors,
+    ),
+)]
 pub(crate) async fn handle(
     State(app): State<AppState>,
     caller: Caller,
     Path(run_id): Path<String>,
     Query(query): Query<RunQuery>,
-) -> Result<Response, Response> {
+) -> Result<Json<RunDetail>, Response> {
     let project_id = &caller.project()?.id;
     let outputs = query.outputs.unwrap_or(true);
     match queries::get_run(project_id, &app, &run_id, now_ms(), outputs).await? {
-        Some(run) => Ok(Json(run).into_response()),
-        None => Ok(not_found()),
+        Some(run) => Ok(Json(run)),
+        None => Err(not_found()),
     }
 }

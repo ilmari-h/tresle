@@ -53,6 +53,13 @@ impl ServerError {
     }
 }
 
+/// The OpenAPI document of the API, as JSON.
+pub fn openapi_json() -> Result<String, ServerError> {
+    routes::openapi()
+        .to_pretty_json()
+        .map_err(|error| ServerError::Config(error.to_string()))
+}
+
 /// The tresle server. It answers the worker check-ins and serves the run API.
 pub struct Server {
     projects: Projects,

@@ -42,8 +42,10 @@ struct ApiBackend {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct TriggerResult {
     pub run_id: String,
+    /// False if a live idempotency key gave an existing run.
     pub enqueued: bool,
 }
 

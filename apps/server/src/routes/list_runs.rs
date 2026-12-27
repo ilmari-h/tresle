@@ -1,11 +1,13 @@
 use crate::{
     auth::Caller,
+    http::ProjectErrors,
+    runs::RunListResponse,
     state::{AppState, history::queries},
 };
 use axum::{
     Json,
     extract::{Query, State},
-    response::{IntoResponse, Response},
+    response::Response,
 };
 use serde::Deserialize;
 
@@ -17,12 +19,28 @@ pub(crate) struct PageQuery {
     cursor: Option<String>,
 }
 
-/// `GET /api/runs`: one page of the runs, newest first.
+/// List runs
+///
+/// Returns one page of the runs, newest first.
+#[utoipa::path(
+    get,
+    path = "/api/runs",
+    operation_id = "listRuns",
+    tag = "Runs",
+    params(
+        ("limit" = Option<usize>, Query, description = "The most runs to return, up to 100. Default 100."),
+        ("cursor" = Option<String>, Query, description = "The `nextCursor` of the previous page"),
+    ),
+    responses(
+        (status = 200, description = "One page of the runs", body = RunListResponse),
+        ProjectErrors,
+    ),
+)]
 pub(crate) async fn handle(
     State(app): State<AppState>,
     caller: Caller,
     Query(query): Query<PageQuery>,
-) -> Result<Response, Response> {
+) -> Result<Json<RunListResponse>, Response> {
     let project_id = &caller.project()?.id;
     let limit = query
         .limit
@@ -30,5 +48,5 @@ pub(crate) async fn handle(
         .filter(|limit| *limit > 0)
         .map_or(MAX_PAGE_SIZE, |limit| limit.min(MAX_PAGE_SIZE));
     let runs = queries::list_runs(project_id, &app, limit, query.cursor.as_deref()).await?;
-    Ok(Json(runs).into_response())
+    Ok(Json(runs))
 }
