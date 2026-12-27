@@ -47,7 +47,9 @@ pub struct WorkerPresence {
 
 #[derive(Clone, Debug, serde::Deserialize, Eq, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct PresenceTask {
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
     pub task_id: TaskId,
     pub version: u32,
     pub concurrency: usize,
@@ -55,8 +57,11 @@ pub struct PresenceTask {
 
 #[derive(Clone, Debug, serde::Deserialize, Eq, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct PresenceWorkflow {
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
     pub workflow_id: WorkflowId,
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
     pub version: WorkflowVersion,
 }
 

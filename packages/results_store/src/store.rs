@@ -31,6 +31,7 @@ impl ResultKey {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct TaskResult {
     #[serde(default)]
     pub input: Value,
@@ -44,6 +45,7 @@ pub struct TaskResult {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase", tag = "status")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub enum TaskOutcome {
     Completed { output: Value },
     Failed { error: ErrorInfo },

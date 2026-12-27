@@ -298,6 +298,8 @@ tresle --token <admin token> token create billing --ttl 90d  # prints a project 
 
 To revoke all tokens of one project, set `tokens_valid_after` for that project. The server then rejects each token of that project that is older than that time. To revoke all tokens, make a new key.
 
+`tresle-server openapi` prints the OpenAPI document of the `/api` routes. The docs site uses it as `openapi.json`.
+
 | Route | Token | Response |
 |---|---|---|
 | `POST /api/runs` | project | Triggers a task or a workflow. Body: `{ "task": { "id", "version" } }` or `{ "workflow": { "id", "version" } }`, `"input"`, and an optional `"idempotency": { "key", "ttlMs" }`. Returns `{ "runId", "enqueued" }`. |

@@ -3,10 +3,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use tresle_worker::{ErrorInfo, ProjectId, RunTaskNode, TaskOutcome, TaskResult};
+use utoipa::ToSchema;
 
 use crate::state::history::{FinishedStatus, HistoryEvent, HistoryEventKind, Run, is_standalone};
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum RunStatus {
     /// No worker started the first task yet.
@@ -16,8 +17,7 @@ pub enum RunStatus {
     Failed,
 }
 
-/// `Running` and `Retrying` come from task events. The other values come from terminal receipts.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum TaskStatus {
     Running,
@@ -26,7 +26,7 @@ pub enum TaskStatus {
     Failed,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskView {
     pub node_id: String,
@@ -47,12 +47,12 @@ pub struct TaskView {
     pub output: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<ErrorInfo>,
-    /// Empty until `add_duration`.
+    /// From the start to the end, or to now if there is no end.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<u64>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkflowView {
     pub id: String,
@@ -62,13 +62,15 @@ pub struct WorkflowView {
     pub parent_node_id: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RunSummary {
     pub project_id: String,
     pub run_id: String,
+    /// The task ID if the run is of a task on its own.
     pub workflow_id: String,
     pub status: RunStatus,
+    /// RFC 3339.
     pub started_at: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub finished_at: Option<String>,
@@ -77,7 +79,7 @@ pub struct RunSummary {
     pub total: usize,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RunDetail {
     #[serde(flatten)]
@@ -86,15 +88,16 @@ pub struct RunDetail {
     pub input: Option<Value>,
     pub tasks: Vec<TaskView>,
     pub workflows: Vec<WorkflowView>,
-    /// Empty until `add_duration`.
+    /// From the start to the end, or to now if there is no end.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<u64>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RunListResponse {
     pub runs: Vec<RunSummary>,
+    /// The `cursor` of the next page. Missing on the last page.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
 }

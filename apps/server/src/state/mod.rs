@@ -5,7 +5,7 @@ pub(crate) mod task_registrations;
 mod tokens;
 pub(crate) mod worker_presence;
 
-pub(crate) use tokens::MintError;
+pub(crate) use tokens::{MintError, MintedToken};
 
 use crate::{ServerError, auth::Keys, websockets::WebSockets};
 use async_nats::jetstream;

@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::{error::Error, fmt};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct ErrorInfo {
     pub name: String,
     pub message: String,

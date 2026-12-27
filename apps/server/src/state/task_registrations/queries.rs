@@ -6,11 +6,13 @@ use futures_util::TryStreamExt;
 use serde::Serialize;
 use tresle_worker::protocol::{self, TASKS_STREAM};
 use tresle_worker::{ProjectId, TaskId};
+use utoipa::ToSchema;
 
 /// One task version that a worker registered, now or in the past.
-#[derive(Serialize)]
+#[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskRegistration {
+    #[schema(value_type = String)]
     pub task_id: TaskId,
     pub version: u32,
     /// Messages that no worker took yet.
@@ -21,7 +23,7 @@ pub struct TaskRegistration {
     pub workers: usize,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, ToSchema)]
 pub struct TaskListResponse {
     pub tasks: Vec<TaskRegistration>,
 }

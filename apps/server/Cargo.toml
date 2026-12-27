@@ -36,7 +36,9 @@ toml = "1"
 tracing.workspace = true
 tracing-subscriber = { workspace = true, features = ["fmt"] }
 tresle-results-store = { path = "../../packages/results_store" }
-tresle-worker = { path = "../../packages/worker" }
+tresle-worker = { path = "../../packages/worker", features = ["openapi"] }
+utoipa.workspace = true
+utoipa-axum = "0.3.0"
 
 [dev-dependencies]
 tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect"] }
