@@ -1,15 +1,14 @@
 pub(crate) mod event_stitcher;
 pub(crate) mod history;
-pub(crate) mod project;
 pub(crate) mod queued_runs;
 pub(crate) mod task_registrations;
 mod tokens;
 pub(crate) mod worker_presence;
 
-pub(crate) use project::Project;
 pub(crate) use tokens::MintError;
 
 use crate::{ServerError, auth::Keys, websockets::WebSockets};
+use async_nats::jetstream;
 use event_stitcher::{EventStitcher, RunUpdate};
 use history::ProjectHistory;
 use std::{collections::HashMap, sync::Arc, time::Duration};
@@ -18,7 +17,7 @@ use tokio::{
     task::JoinSet,
 };
 use tokio_util::sync::CancellationToken;
-use tresle_results_store::{ProjectId, RunId};
+use tresle_results_store::{ProjectId, ResultsStore, RunId};
 
 /// The longest time that a request waits for the stored events.
 const LOAD_WAIT: Duration = Duration::from_secs(5);
@@ -39,7 +38,7 @@ pub(crate) struct AppState {
 }
 
 impl AppState {
-    pub(crate) fn project(&self, id: &ProjectId) -> Result<&Project, ServerError> {
+    pub(crate) fn project(&self, id: &ProjectId) -> Result<&ProjectConnection, ServerError> {
         self.projects
             .get(id)
             .map(Arc::as_ref)
@@ -135,7 +134,7 @@ impl ProjectState {
 /// Starts the two subscriptions of the project and the stitcher that combines them.
 pub(crate) fn spawn_updates(
     tasks: &mut JoinSet<()>,
-    project: Arc<Project>,
+    project: Arc<ProjectConnection>,
     state: Arc<ProjectState>,
     stop: &CancellationToken,
 ) {
@@ -150,11 +149,37 @@ pub(crate) fn spawn_updates(
     tasks.spawn(async move { history::subscription::run(&project, history_sender, stop).await });
 }
 
+pub(crate) struct ProjectConnection {
+    pub id: ProjectId,
+    pub nats_client: async_nats::Client,
+    pub context: jetstream::Context,
+    pub store: Arc<dyn ResultsStore>,
+    /// Unix seconds. The server rejects a project token minted before this time.
+    pub tokens_valid_after: Option<u64>,
+}
+
+impl ProjectConnection {
+    pub(crate) fn new(
+        id: ProjectId,
+        nats_client: async_nats::Client,
+        store: Arc<dyn ResultsStore>,
+        tokens_valid_after: Option<u64>,
+    ) -> Self {
+        Self {
+            id,
+            context: jetstream::new(nats_client.clone()),
+            nats_client,
+            store,
+            tokens_valid_after,
+        }
+    }
+}
+
 #[derive(Clone)]
-pub(crate) struct Projects(Arc<HashMap<ProjectId, Arc<Project>>>);
+pub(crate) struct Projects(Arc<HashMap<ProjectId, Arc<ProjectConnection>>>);
 
 impl Projects {
-    pub(crate) fn new(projects: impl IntoIterator<Item = Project>) -> Self {
+    pub(crate) fn new(projects: impl IntoIterator<Item = ProjectConnection>) -> Self {
         Self(Arc::new(
             projects
                 .into_iter()
@@ -165,7 +190,7 @@ impl Projects {
 }
 
 impl std::ops::Deref for Projects {
-    type Target = HashMap<ProjectId, Arc<Project>>;
+    type Target = HashMap<ProjectId, Arc<ProjectConnection>>;
 
     fn deref(&self) -> &Self::Target {
         &self.0

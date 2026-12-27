@@ -1,5 +1,5 @@
 use super::{QueueUpdate, QueuedRun};
-use crate::{ServerError, state::Project};
+use crate::{ServerError, state::ProjectConnection};
 use async_nats::{HeaderMap, jetstream::stream::RawMessageErrorKind};
 use chrono::{DateTime, Utc};
 use futures_util::StreamExt;
@@ -19,7 +19,7 @@ const RECONNECT_CHECK: Duration = Duration::from_secs(1);
 /// Sends the queued runs of the project: first the stored ones, then each new one. Starts again
 /// after an error or a reconnect, until `stop` is cancelled.
 pub(crate) async fn run(
-    project: &Project,
+    project: &ProjectConnection,
     updates: mpsc::Sender<QueueUpdate>,
     stop: CancellationToken,
 ) {
@@ -42,15 +42,15 @@ pub(crate) async fn run(
     }
 }
 
-/// `TRESLE_TASKS` is a work queue, so only the workers can have consumers on it. A core NATS
-/// subscription gets a copy of each new message.
-///
-/// Returns `Ok` after a reconnect, because the subscription lost the messages before it.
-async fn follow(project: &Project, updates: &mpsc::Sender<QueueUpdate>) -> Result<(), ServerError> {
+/// Sends the stored queued runs, then each new one. Returns `Ok` after a NATS reconnect.
+async fn follow(
+    project: &ProjectConnection,
+    updates: &mpsc::Sender<QueueUpdate>,
+) -> Result<(), ServerError> {
     let connects = connects(project);
     let filter = format!("tresle.task.{}.>", project.id);
     let mut messages = project
-        .client
+        .nats_client
         .subscribe(filter.clone())
         .await
         .map_err(ServerError::nats)?;
@@ -77,7 +77,7 @@ async fn follow(project: &Project, updates: &mpsc::Sender<QueueUpdate>) -> Resul
 }
 
 async fn send_stored(
-    project: &Project,
+    project: &ProjectConnection,
     filter: &str,
     updates: &mpsc::Sender<QueueUpdate>,
 ) -> Result<(), ServerError> {
@@ -121,6 +121,10 @@ async fn send(updates: &mpsc::Sender<QueueUpdate>, update: QueueUpdate) -> Resul
 }
 
 /// How many times the client connected to NATS.
-fn connects(project: &Project) -> u64 {
-    project.client.statistics().connects.load(Ordering::Relaxed)
+fn connects(project: &ProjectConnection) -> u64 {
+    project
+        .nats_client
+        .statistics()
+        .connects
+        .load(Ordering::Relaxed)
 }

@@ -7,7 +7,7 @@ mod runs;
 mod state;
 mod websockets;
 
-use state::{Project, Projects, State};
+use state::{ProjectConnection, Projects, State};
 
 use async_nats::jetstream;
 use std::{collections::HashMap, sync::Arc};
@@ -83,7 +83,7 @@ impl Server {
         for project in self.projects.values() {
             responders.push(
                 CheckinResponder::subscribe(
-                    project.client.clone(),
+                    project.nats_client.clone(),
                     project.id.clone(),
                     project.store.clone(),
                 )
@@ -131,7 +131,7 @@ impl Server {
         while checkins.join_next().await.is_some() {}
         while updates.join_next().await.is_some() {}
         for project in self.projects.values() {
-            let _ = project.client.drain().await;
+            let _ = project.nats_client.drain().await;
         }
         result
     }
@@ -178,7 +178,7 @@ impl ServerBuilder {
         if self.projects.is_empty() {
             return Err(ServerError::Config("provide at least one project".into()));
         }
-        let mut projects: HashMap<ProjectId, Project> = HashMap::new();
+        let mut projects: HashMap<ProjectId, ProjectConnection> = HashMap::new();
         for (id, connection, store) in self.projects {
             if projects.contains_key(&id) {
                 return Err(ServerError::Config(format!("duplicate project \"{id}\"")));
@@ -192,7 +192,7 @@ impl ServerBuilder {
             let tokens_valid_after = self.tokens_valid_after.get(&id).copied();
             projects.insert(
                 id.clone(),
-                Project::new(id, client, store, tokens_valid_after),
+                ProjectConnection::new(id, client, store, tokens_valid_after),
             );
         }
         if let Some(unknown) = self

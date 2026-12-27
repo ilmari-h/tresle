@@ -5,7 +5,7 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use tresle_worker::{RunId, WorkerError, api::TriggerRequest};
+use tresle_worker::{Client, RunId, WorkerError, api::TriggerRequest};
 
 /// `POST /api/runs`: triggers a task or a workflow and returns its run ID.
 pub(crate) async fn handle(
@@ -20,7 +20,8 @@ pub(crate) async fn handle(
             &format!("invalid trigger: {rejection}"),
         )
     })?;
-    match project.trigger(request).await {
+    let client = Client::from_connection(project.id.clone(), project.nats_client.clone());
+    match client.trigger_request(request).await {
         Ok(result) => {
             // A client can read the run directly after this response.
             if result.enqueued

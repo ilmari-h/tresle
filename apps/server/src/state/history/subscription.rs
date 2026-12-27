@@ -1,5 +1,5 @@
 use super::{HistoryEvent, HistoryUpdate};
-use crate::{ServerError, state::Project};
+use crate::{ServerError, state::ProjectConnection};
 use async_nats::jetstream::{
     consumer::{DeliverPolicy, pull::OrderedConfig},
     stream,
@@ -26,7 +26,7 @@ struct Position {
 /// Sends the history of the project: first the stored events, then each new one. Subscribes again
 /// after an error, until `stop` is cancelled.
 pub(crate) async fn run(
-    project: &Project,
+    project: &ProjectConnection,
     updates: mpsc::Sender<HistoryUpdate>,
     stop: CancellationToken,
 ) {
@@ -52,7 +52,7 @@ pub(crate) async fn run(
 
 /// Returns `Ok` when a new stream replaces the stream.
 async fn follow(
-    project: &Project,
+    project: &ProjectConnection,
     updates: &mpsc::Sender<HistoryUpdate>,
     position: &mut Position,
 ) -> Result<(), ServerError> {

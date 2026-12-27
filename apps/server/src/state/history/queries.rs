@@ -5,7 +5,7 @@ use crate::{
     state::{AppState, event_stitcher::RunEvent, queued_runs::QueuedRun},
 };
 use std::collections::{BTreeMap, HashSet};
-use tresle_worker::{ProjectId, RunId, TaskId, WorkflowId};
+use tresle_worker::{ExecutionId, ProjectId, ResultKey, RunId, TaskId, TaskResult, WorkflowId};
 
 /// One page of the runs, newest first.
 pub(crate) async fn list_runs(
@@ -64,6 +64,25 @@ pub(crate) async fn get_run(
     let payloads = payloads::read(app.project(project_id)?, run, outputs).await?;
     let detail = runs::build_run_detail(project_id, run, payloads);
     Ok(Some(runs::add_duration(detail, now_ms)))
+}
+
+/// The stored result of one step. `None` if an ID is not valid or the store has no result.
+pub(crate) async fn get_step(
+    project_id: &ProjectId,
+    app: &AppState,
+    run_id: String,
+    step: String,
+) -> Result<Option<TaskResult>, ServerError> {
+    let (Ok(run_id), Ok(execution_id)) = (RunId::try_from(run_id), ExecutionId::try_from(step))
+    else {
+        return Ok(None);
+    };
+    let key = ResultKey::new(project_id.clone(), run_id, execution_id);
+    app.project(project_id)?
+        .store
+        .get(&key)
+        .await
+        .map_err(|error| ServerError::Worker(error.into()))
 }
 
 /// The lookups. The runs come in no fixed order.

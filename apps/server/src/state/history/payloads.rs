@@ -2,7 +2,7 @@ use super::{FinishedStatus, HistoryEventKind, Run};
 use crate::{
     ServerError,
     runs::Payloads,
-    state::{Project, queued_runs::QueuedRun},
+    state::{ProjectConnection, queued_runs::QueuedRun},
 };
 use async_nats::jetstream::stream::RawMessageErrorKind;
 use futures_util::{StreamExt, TryStreamExt, stream};
@@ -34,7 +34,7 @@ enum PayloadSource {
 
 /// Reads the payloads of the run from NATS and the result store.
 pub(super) async fn read(
-    project: &Project,
+    project: &ProjectConnection,
     run: Run<'_>,
     outputs: bool,
 ) -> Result<Payloads, ServerError> {
@@ -127,7 +127,10 @@ fn payload_sources(run: Run, outputs: bool) -> Vec<PayloadSource> {
 }
 
 /// The `input` field of the message in `TRESLE_HISTORY`. `None` if the message is gone.
-async fn read_input(project: &Project, sequence: u64) -> Result<Option<Value>, ServerError> {
+async fn read_input(
+    project: &ProjectConnection,
+    sequence: u64,
+) -> Result<Option<Value>, ServerError> {
     let stream = project
         .context
         .get_stream_no_info(HISTORY_STREAM)
@@ -143,7 +146,7 @@ async fn read_input(project: &Project, sequence: u64) -> Result<Option<Value>, S
 /// Finds the message of the run in `TRESLE_TASKS`. `None` if the message is gone, or if it is
 /// not in the first `QUEUE_SEARCH` messages of its task version.
 async fn read_queued_input(
-    project: &Project,
+    project: &ProjectConnection,
     run_id: &RunId,
     queued: &QueuedRun,
 ) -> Result<Option<Value>, ServerError> {

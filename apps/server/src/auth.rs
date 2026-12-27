@@ -1,7 +1,7 @@
 use crate::{
     ServerError,
     http::error,
-    state::{AppState, Project},
+    state::{AppState, ProjectConnection},
 };
 use axum::{
     extract::FromRequestParts,
@@ -116,7 +116,7 @@ pub(crate) fn unix_now() -> u64 {
 pub(crate) enum Caller {
     Admin,
     Project {
-        project: Arc<Project>,
+        project: Arc<ProjectConnection>,
         /// Unix seconds.
         expires_at: u64,
     },
@@ -152,7 +152,7 @@ impl FromRequestParts<AppState> for Caller {
 
 impl Caller {
     /// The project of a project token. An admin token gives 403.
-    pub fn project(&self) -> Result<&Project, Response> {
+    pub fn project(&self) -> Result<&ProjectConnection, Response> {
         match self {
             Self::Project { project, .. } => Ok(project),
             Self::Admin => Err(error(
